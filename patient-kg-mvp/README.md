@@ -87,6 +87,9 @@ Extracted text is split into chunks of at most `app.chunk-size` characters (defa
 
 ## Clinical facts in the graph
 
+The full triple layout, with every class, predicate, and example queries, is in [`docs/RDF_DATA_MODEL.md`](../docs/RDF_DATA_MODEL.md).
+
+
 Each chunk is sent to the local model, which returns Conditions, Medications, Observations, Allergies, Procedures, and Follow-ups with a verbatim evidence quote. A fact is stored only if that quote is found in the chunk text:
 
 ```turtle

@@ -34,21 +34,24 @@ public class ClinicalFactExtractor {
             - FollowUp: advice, care-plan items, referrals, review dates. name = short description.
 
             Rules:
-            - evidence must be copied word for word from the text: the shortest exact phrase that states the fact.
+            - evidence must be copied word for word from the text: the shortest exact phrase that states the fact, \
+            usually 2 to 8 words, not the whole sentence. Never reword it. When one phrase states several facts \
+            ("denies cough and chest pain"), use that same exact phrase as the evidence for each of them.
             - Only extract what the text states. Do not infer or add medical knowledge.
             - status: "present" for current facts, "negated" when the text says it is absent (e.g. "no known \
             allergies", "denies chest pain"), "past" for history or stopped medications.
-            - date: the date as written in the text if one applies to the fact, otherwise "".
-            - Use "" for any field that does not apply. Return {"facts": []} if there are none.
+            - value, frequency, and date are optional: include them only when the text states them; leave them out \
+            otherwise. date is the date as written in the text.
+            - Return {"facts": []} if there are none.
             - Ignore patient identifiers, names, addresses, and administrative text.
 
             Example text: "MRN 12345. BP 160/100. Known diabetes. Continue metformin 500 mg twice daily. NKDA. Review after 2 weeks."
             {"facts": [
-             {"type": "Observation", "name": "Blood pressure", "value": "160/100", "frequency": "", "date": "", "status": "present", "evidence": "BP 160/100"},
-             {"type": "Condition", "name": "Diabetes", "value": "", "frequency": "", "date": "", "status": "present", "evidence": "Known diabetes"},
-             {"type": "Medication", "name": "Metformin", "value": "500 mg", "frequency": "twice daily", "date": "", "status": "present", "evidence": "Continue metformin 500 mg twice daily"},
-             {"type": "Allergy", "name": "Drug allergies", "value": "", "frequency": "", "date": "", "status": "negated", "evidence": "NKDA"},
-             {"type": "FollowUp", "name": "Review after 2 weeks", "value": "", "frequency": "", "date": "", "status": "present", "evidence": "Review after 2 weeks"}
+             {"type": "Observation", "name": "Blood pressure", "value": "160/100", "status": "present", "evidence": "BP 160/100"},
+             {"type": "Condition", "name": "Diabetes", "status": "present", "evidence": "Known diabetes"},
+             {"type": "Medication", "name": "Metformin", "value": "500 mg", "frequency": "twice daily", "status": "present", "evidence": "metformin 500 mg twice daily"},
+             {"type": "Allergy", "name": "Drug allergies", "status": "negated", "evidence": "NKDA"},
+             {"type": "FollowUp", "name": "Review after 2 weeks", "status": "present", "evidence": "Review after 2 weeks"}
             ]}
             """;
 
@@ -101,8 +104,9 @@ public class ClinicalFactExtractor {
         for (String field : List.of("name", "value", "frequency", "date", "evidence")) {
             fields.putObject(field).put("type", "string");
         }
+        // Optional fields keep the output short: generating JSON is most of the extraction time on a local model.
         ArrayNode required = fact.putArray("required");
-        List.of("type", "name", "value", "frequency", "date", "status", "evidence").forEach(required::add);
+        List.of("type", "name", "status", "evidence").forEach(required::add);
 
         ObjectNode schema = objectMapper.createObjectNode().put("type", "object");
         schema.putObject("properties").putObject("facts").put("type", "array").set("items", fact);

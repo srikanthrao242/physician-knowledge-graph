@@ -17,6 +17,7 @@ React chat UI (patient-kg-web) ─► question ─► Ollama writes SPARQL ─�
 | `patient-kg-web/` | React + Vite UI (port 5173, proxies `/api` to 8080) |
 | `InitialDocument.MD` | Full design: data model, safety rules, phases |
 | `SIMPLE_MVP_IMPLEMENTATION.md` | What the MVP implements and what it leaves out |
+| `docs/RDF_DATA_MODEL.md` | How documents, chunks, and clinical facts are stored as triples |
 
 Use de-identified test documents only.
 
