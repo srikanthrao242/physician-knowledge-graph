@@ -1,0 +1,16 @@
+services:
+  allegrograph:
+    image: franzinc/agraph:v9.0.3
+    container_name: patient-agraph
+    environment:
+      AGRAPH_SUPER_USER: ${AGRAPH_SUPER_USER:-admin}
+      AGRAPH_SUPER_PASSWORD: ${AGRAPH_SUPER_PASSWORD:?Set AGRAPH_SUPER_PASSWORD before starting Docker Compose}
+    ports:
+      - "10000-10035:10000-10035"
+    shm_size: 1gb
+    volumes:
+      - agraph-data:/agraph/data
+    restart: unless-stopped
+
+volumes:
+  agraph-data:

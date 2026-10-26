@@ -1,0 +1,12 @@
+server:
+  port: 8080
+
+app:
+  storage-root: ./uploads
+  chunk-size: 1500
+  allegrograph:
+    # Example: http://localhost:10035/catalogs/root/repositories/patient-kg/sparql
+    sparql-endpoint: ${AGRAPH_SPARQL_ENDPOINT:http://localhost:10035/catalogs/root/repositories/patient-kg/sparql}
+    username: ${AGRAPH_USERNAME:}
+    password: ${AGRAPH_PASSWORD:}
+    graph-uri: ${AGRAPH_GRAPH_URI:https://example.org/graph/patients}

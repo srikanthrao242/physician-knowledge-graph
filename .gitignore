@@ -1,0 +1,17 @@
+# Uploaded patient documents must never be committed
+uploads/
+
+# Build output
+target/
+dist/
+node_modules/
+
+# IDE and OS files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Local environment
+.env
+.env.*
