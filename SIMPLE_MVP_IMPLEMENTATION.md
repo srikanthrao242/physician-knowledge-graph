@@ -2,7 +2,7 @@
 
 ## Scope
 
-Implement this path before adding a UI, handwriting extraction, medical AI, graph visualization, or natural-language-to-SPARQL.
+This path was implemented first (stage 1). Fact extraction and natural-language chat were added afterwards (stage 2, below).
 
 ```text
 Physician selects a patient
@@ -69,13 +69,42 @@ LIMIT 50
 
 Confirm the exact index name/configuration and the current AllegroGraph version before enabling this query in production.
 
-## Not in this MVP
+## Stage 2 (implemented): facts and natural-language chat
 
-- automatic patient matching;
+Implemented on 2026-10-26, all with a local Ollama model (`qwen2.5:7b` by default) so no document text leaves the machine.
+
+```text
+Upload
+  → Tika text → MRN detected from labelled identifier (POST /api/documents)
+  → sentence-aware chunks (≤ 600 characters) stored as kg:TextChunk
+  → per chunk, the model returns candidate facts with a verbatim evidence quote
+  → server keeps a fact only if the quote is found in the chunk
+  → facts stored as kg:ClinicalFact + kg:Condition / kg:Medication / kg:Observation /
+    kg:Allergy / kg:Procedure / kg:FollowUp, kg:derivedFrom the chunk, kg:Unverified
+
+Chat (POST /api/patients/{id}/chat)
+  → model writes the SELECT list, WHERE body, and ORDER/GROUP BY as JSON
+  → PatientSparqlBuilder wraps the body in GRAPH <patient graph>, adds LIMIT,
+    rejects GRAPH/SERVICE/FROM/updates/comments/unbalanced braces
+  → one retry with the error if the query is rejected or fails
+  → fact query empty → retry as chunk-text search
+  → model writes the answer from the result rows only, citing [file, chunk N]
+```
+
+The UI is a single chat screen: 📎 uploads a document (extraction progress appears in the chat), answers show the generated SPARQL and raw rows, and **Extract facts** backfills documents uploaded before this stage.
+
+## Known limitations
+
+- **One MRN per document is assumed.** `PatientIdentifierService` takes the first MRN found; the check that rejects documents with several MRNs is commented out. `sample_physician_documents.pdf` contains `DEMO-1001` and a discharge summary for `DEMO-1002`, so the whole file, and the facts from DEMO-1002's section, are stored under DEMO-1001. Re-enable the check or split documents per patient before relying on answers.
+- **No delete or replace.** Uploading the same file again duplicates its chunks and facts.
+- **Extraction is slow on CPU.** Fact extraction runs in the background, one model call per chunk; with Ollama in Docker on macOS (no GPU) that is about 45 s per chunk.
+- **Facts are unverified.** All extracted facts are `kg:Unverified`; there is no clinician review workflow yet.
+- **Small local model.** A 7B model can miss facts or write imperfect SPARQL. The evidence check and query validator limit the damage, and the UI shows the query and rows behind every answer.
+
+## Still not in this MVP
+
 - Tesseract or handwriting OCR setup;
-- extraction of diagnoses, doses, or allergies;
-- clinician review workflow;
-- natural-language clinical answers;
+- clinician review workflow and verified-facts graph;
+- terminology normalization (RxNorm, SNOMED CT);
+- graph visualization and timeline;
 - production authorization, audit, or compliance controls.
-
-Those are the next stages after the upload, extraction, storage, and patient-scoped search path is demonstrated with de-identified documents.

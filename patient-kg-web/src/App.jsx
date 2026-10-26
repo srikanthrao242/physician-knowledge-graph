@@ -1,6 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-function readableError(error) { return error?.message || 'Something went wrong. Check that the backend is running on port 8080.'; }
+const SUGGESTED_QUESTIONS = [
+  'What medications is the patient taking?',
+  'What are the diagnoses?',
+  'What were the vital signs?',
+  'What follow-up was advised?'
+];
+
+function readableError(error) {
+  if (error instanceof TypeError) return 'Could not reach the backend. Open the app with "npm run dev" at http://localhost:5173 and check that the Spring Boot service is running on port 8080.';
+  return error?.message || 'Something went wrong. Check that the backend is running on port 8080.';
+}
 
 async function readResponse(response) {
   const body = await response.json().catch(() => ({}));
@@ -8,83 +18,217 @@ async function readResponse(response) {
   return body;
 }
 
-export default function App() {
-  const [activeView, setActiveView] = useState('upload');
-  const [patientId, setPatientId] = useState('');
-  const [file, setFile] = useState(null);
-  const [uploadState, setUploadState] = useState({ status: 'idle', message: '' });
-  const [searchText, setSearchText] = useState('');
-  const [searchState, setSearchState] = useState({ status: 'idle', matches: [], message: '' });
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
-  async function uploadDocument(event) {
-    event.preventDefault();
-    if (!file) return setUploadState({ status: 'error', message: 'Choose a PDF or image before uploading.' });
-    setUploadState({ status: 'loading', message: 'Extracting text and checking the MRN…' });
+export default function App() {
+  const [patientId, setPatientId] = useState('');
+  const [messages, setMessages] = useState([]);
+  const [thinking, setThinking] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const nextId = useRef(1);
+
+  function addMessage(message) {
+    const id = nextId.current++;
+    setMessages((current) => [...current, { id, ...message }]);
+    return id;
+  }
+
+  function updateMessage(id, changes) {
+    setMessages((current) => current.map((message) => (message.id === id ? { ...message, ...changes } : message)));
+  }
+
+  function changePatient(nextPatientId) {
+    setPatientId(nextPatientId);
+    setMessages([]);
+  }
+
+  /** Polls a fact-extraction job and keeps one notice message up to date with its progress. */
+  async function followJob(jobId, noticeId, label) {
+    for (;;) {
+      await sleep(2000);
+      let job;
+      try {
+        job = await readResponse(await fetch(`/api/jobs/${jobId}`));
+      } catch (error) {
+        updateMessage(noticeId, { status: 'error', text: `${label}: lost track of fact extraction. ${readableError(error)}` });
+        return;
+      }
+      if (job.status === 'DONE') {
+        const discarded = job.factsRejected ? `, ${plural(job.factsRejected, 'unsupported fact')} discarded` : '';
+        updateMessage(noticeId, { status: 'success', text: `${label}: ${plural(job.factsStored, 'clinical fact')} extracted from ${plural(job.chunksTotal, 'chunk')}${discarded}.` });
+        return;
+      }
+      if (job.status === 'FAILED') {
+        updateMessage(noticeId, { status: 'error', text: `${label}: fact extraction stopped after ${job.chunksDone}/${job.chunksTotal} chunks. ${job.error} Use "Extract facts" to retry.` });
+        return;
+      }
+      const progress = job.status === 'QUEUED' ? 'waiting for the model' : `${job.chunksDone}/${job.chunksTotal} chunks, ${plural(job.factsStored, 'fact')} so far`;
+      updateMessage(noticeId, { text: `${label}: extracting clinical facts (${progress})…` });
+    }
+  }
+
+  async function uploadDocument(file) {
+    setUploading(true);
+    const noticeId = addMessage({ role: 'notice', status: 'loading', text: `Uploading ${file.name}…` });
     const formData = new FormData();
     formData.append('file', file);
     try {
       const result = await readResponse(await fetch('/api/documents', { method: 'POST', body: formData }));
-      setPatientId(result.patientId);
-      setSearchState({ status: 'idle', matches: [], message: '' });
-      setUploadState({ status: 'success', message: `${result.fileName} stored for MRN ${result.patientId}; ${result.chunksStored} text chunk${result.chunksStored === 1 ? '' : 's'} extracted.` });
-    } catch (error) { setUploadState({ status: 'error', message: readableError(error) }); }
+      if (result.patientId !== patientId) setPatientId(result.patientId);
+      updateMessage(noticeId, { text: `${result.fileName} saved for MRN ${result.patientId} (${plural(result.chunksStored, 'chunk')}). Extracting clinical facts…` });
+      setUploading(false);
+      await followJob(result.jobId, noticeId, result.fileName);
+    } catch (error) {
+      updateMessage(noticeId, { status: 'error', text: `${file.name}: ${readableError(error)}` });
+    } finally {
+      setUploading(false);
+    }
   }
 
-  async function searchDocuments(event) {
-    event.preventDefault();
-    if (!patientId) return setSearchState({ status: 'error', matches: [], message: 'Upload a document with one detected MRN before searching.' });
-    if (!searchText.trim()) return setSearchState({ status: 'error', matches: [], message: 'Enter a word or phrase to search.' });
-    setSearchState({ status: 'loading', matches: [], message: 'Searching patient documents…' });
+  async function extractMissingFacts() {
+    const noticeId = addMessage({ role: 'notice', status: 'loading', text: 'Looking for documents without extracted facts…' });
     try {
-      const query = new URLSearchParams({ text: searchText.trim() });
-      const result = await readResponse(await fetch(`/api/patients/${encodeURIComponent(patientId)}/search?${query}`));
-      setSearchState({ status: 'success', matches: result.matches || [], message: `${result.matches?.length || 0} matching text chunk${result.matches?.length === 1 ? '' : 's'}.` });
-    } catch (error) { setSearchState({ status: 'error', matches: [], message: readableError(error) }); }
+      const result = await readResponse(await fetch(`/api/patients/${encodeURIComponent(patientId)}/extract-facts`, { method: 'POST' }));
+      if (!result.jobId) {
+        updateMessage(noticeId, { status: 'success', text: 'All documents already have extracted facts.' });
+        return;
+      }
+      await followJob(result.jobId, noticeId, `MRN ${patientId}`);
+    } catch (error) {
+      updateMessage(noticeId, { status: 'error', text: readableError(error) });
+    }
   }
 
-  return <main className="app-shell">
-    <aside className="side-menu">
-      <div className="brand"><span className="brand-mark">P</span><span>Patient<br />graph</span></div>
-      <nav aria-label="Application sections">
-        <button className={activeView === 'upload' ? 'active' : ''} onClick={() => setActiveView('upload')}>Ingest document</button>
-        <button className={activeView === 'search' ? 'active' : ''} onClick={() => setActiveView('search')}>Patient search</button>
-        <button className="muted" disabled>Timeline <small>soon</small></button>
-        <button className="muted" disabled>Knowledge graph <small>soon</small></button>
-      </nav>
-      <div className="patient-context">
-        <p className="section-label">Detected patient</p>
-        {patientId ? <><strong>MRN {patientId}</strong><span>Document-scoped context</span></> : <><strong>Not identified</strong><span>Upload a document to detect MRN</span></>}
-      </div>
-      <p className="environment"><span className="status-dot" /> Local development</p>
-    </aside>
-    <section className="main-content">
-      {activeView === 'upload'
-        ? <UploadView file={file} setFile={setFile} onSubmit={uploadDocument} uploadState={uploadState} />
-        : <SearchView patientId={patientId} searchText={searchText} setSearchText={setSearchText} onSubmit={searchDocuments} searchState={searchState} />}
-      <footer>This prototype stores extracted text in AllegroGraph. Clinical facts require later verification before use in care decisions.</footer>
-    </section>
+  async function askQuestion(question) {
+    const history = messages.filter((message) => message.role === 'assistant' && !message.error)
+      .map((message) => ({ question: message.question, answer: message.answer }));
+    addMessage({ role: 'user', text: question });
+    setThinking(true);
+    try {
+      const result = await readResponse(await fetch(`/api/patients/${encodeURIComponent(patientId)}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question, history })
+      }));
+      addMessage({ role: 'assistant', question, ...result });
+    } catch (error) {
+      addMessage({ role: 'assistant', question, error: true, answer: readableError(error) });
+    } finally {
+      setThinking(false);
+    }
+  }
+
+  return <div className="app">
+    <TopBar patientId={patientId} onPatientChange={changePatient} onExtractFacts={extractMissingFacts} />
+    <Thread messages={messages} thinking={thinking} patientId={patientId} onAsk={askQuestion} />
+    <Composer patientId={patientId} thinking={thinking} uploading={uploading} onAsk={askQuestion} onUpload={uploadDocument} />
+  </div>;
+}
+
+function TopBar({ patientId, onPatientChange, onExtractFacts }) {
+  const [draft, setDraft] = useState(patientId);
+  useEffect(() => {
+    setDraft(patientId);
+  }, [patientId]);
+  const next = draft.trim();
+
+  return <header className="topbar">
+    <div className="brand"><span className="brand-mark">P</span>Patient documents</div>
+    <form className="patient-picker" onSubmit={(event) => { event.preventDefault(); if (next && next !== patientId) onPatientChange(next); }}>
+      <label className="sr-only" htmlFor="patient-id">Patient MRN</label>
+      <input id="patient-id" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Patient MRN" pattern="[A-Za-z0-9_-]{1,64}" />
+      {next && next !== patientId && <button type="submit">Open</button>}
+      {patientId && next === patientId && <button type="button" className="ghost" onClick={onExtractFacts} title="Extract clinical facts from documents that have none yet">Extract facts</button>}
+    </form>
+  </header>;
+}
+
+function Thread({ messages, thinking, patientId, onAsk }) {
+  const end = useRef(null);
+  useEffect(() => {
+    end.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, thinking]);
+
+  return <main className="thread" aria-live="polite">
+    {messages.length === 0 && <div className="empty">
+      <h1>{patientId ? `Ask about MRN ${patientId}` : 'Upload a document or enter an MRN'}</h1>
+      <p>{patientId ? 'Answers come only from this patient\'s documents and cite their sources.' : 'Use 📎 to upload a PDF or image with a labelled MRN, or type an MRN above.'}</p>
+      {patientId && <div className="suggestions">{SUGGESTED_QUESTIONS.map((question) => <button key={question} type="button" onClick={() => onAsk(question)}>{question}</button>)}</div>}
+    </div>}
+    {messages.map((message) => {
+      if (message.role === 'user') return <div key={message.id} className="bubble user">{message.text}</div>;
+      if (message.role === 'notice') return <p key={message.id} className={`notice ${message.status}`}>{message.status === 'loading' && <span className="spinner" />}{message.text}</p>;
+      return <AssistantMessage key={message.id} message={message} />;
+    })}
+    {thinking && <div className="bubble assistant thinking"><span /><span /><span /></div>}
+    <div ref={end} />
   </main>;
 }
 
-function UploadView({ file, setFile, onSubmit, uploadState }) {
-  return <section className="task-view" aria-labelledby="upload-heading">
-    <header className="page-header"><p className="eyebrow">01 / Ingest</p><h1 id="upload-heading">Upload clinical document</h1><p>Text is extracted first. The document is stored only when one patient identifier is detected.</p></header>
-    <form className="upload-form" onSubmit={onSubmit}>
-      <label className="file-picker" htmlFor="document-file"><span className="file-icon">↥</span><span><strong>{file ? file.name : 'Choose a document'}</strong><small>{file ? `${Math.ceil(file.size / 1024)} KB selected` : 'PDF, JPG, JPEG, or PNG'}</small></span><input id="document-file" type="file" accept="application/pdf,image/png,image/jpeg" onChange={(event) => setFile(event.target.files?.[0] || null)} /></label>
-      <button type="submit" disabled={uploadState.status === 'loading'}>{uploadState.status === 'loading' ? 'Processing…' : 'Extract and store'}</button>
-    </form>
-    <div className="rule-note"><strong>Required identifier</strong><span>Include one labelled identifier, such as <code>MRN: 12345</code>, <code>M.R. No: 12345</code>, or <code>Patient ID: 12345</code>.</span></div>
-    <StatusMessage state={uploadState} />
-  </section>;
+function Composer({ patientId, thinking, uploading, onAsk, onUpload }) {
+  const [draft, setDraft] = useState('');
+  const fileInput = useRef(null);
+  const canAsk = Boolean(patientId) && !thinking && draft.trim().length > 0;
+
+  function send() {
+    if (!canAsk) return;
+    onAsk(draft.trim());
+    setDraft('');
+  }
+
+  return <form className="composer" onSubmit={(event) => { event.preventDefault(); send(); }}>
+    <button type="button" className="attach" disabled={uploading} onClick={() => fileInput.current?.click()} title="Upload a PDF or image" aria-label="Upload a PDF or image">📎</button>
+    <input ref={fileInput} type="file" hidden accept="application/pdf,image/png,image/jpeg"
+      onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onUpload(file); }} />
+    <label className="sr-only" htmlFor="chat-input">Ask a question</label>
+    <textarea id="chat-input" rows={1} value={draft} disabled={!patientId}
+      placeholder={patientId ? 'Ask about medications, diagnoses, vitals, follow-ups…' : 'Upload a document or enter an MRN first'}
+      onChange={(event) => setDraft(event.target.value)}
+      onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } }} />
+    <button type="submit" className="send" disabled={!canAsk} aria-label="Send">↑</button>
+  </form>;
 }
 
-function SearchView({ patientId, searchText, setSearchText, onSubmit, searchState }) {
-  return <section className="task-view" aria-labelledby="search-heading">
-    <header className="page-header"><p className="eyebrow">02 / Retrieve</p><h1 id="search-heading">Search patient documents</h1><p>{patientId ? `Search extracted text for MRN ${patientId}.` : 'Upload a document to establish the patient context.'}</p></header>
-    <form className="search-form single-task" onSubmit={onSubmit}><label className="sr-only" htmlFor="search-text">Search patient documents</label><input id="search-text" value={searchText} onChange={(event) => setSearchText(event.target.value)} placeholder="e.g. metformin, blood pressure" disabled={!patientId} /><button type="submit" disabled={searchState.status === 'loading' || !patientId}>{searchState.status === 'loading' ? 'Searching…' : 'Search'}</button></form>
-    <StatusMessage state={searchState} />
-    {searchState.matches.length > 0 && <ol className="results" aria-label="Search results">{searchState.matches.map((match) => <li key={`${match.documentUri}-${match.chunkNumber}`}><div className="result-meta"><strong>{match.fileName}</strong><span>Chunk {match.chunkNumber}</span></div><p>{match.text}</p></li>)}</ol>}
-  </section>;
+function AssistantMessage({ message }) {
+  if (message.error) return <div className="bubble assistant error">{message.answer}</div>;
+  const rows = message.rows || [];
+  return <div className="bubble assistant">
+    <RichText text={message.answer} />
+    {message.sources?.length > 0 && <div className="sources">{message.sources.map((source) => <span key={`${source.fileName}-${source.chunkNumber}`}>{source.fileName} · chunk {source.chunkNumber}</span>)}</div>}
+    {message.sparql && <details>
+      <summary>SPARQL</summary>
+      <pre>{message.sparql}</pre>
+    </details>}
+    {rows.length > 0 && <details>
+      <summary>{plural(rows.length, 'row')}</summary>
+      <div className="table-wrap"><table>
+        <thead><tr>{message.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
+        <tbody>{rows.map((row, index) => <tr key={index}>{message.columns.map((column) => <td key={column} title={row[column]}>{row[column]}</td>)}</tr>)}</tbody>
+      </table></div>
+    </details>}
+  </div>;
 }
 
-function StatusMessage({ state }) { return state.status === 'idle' ? null : <p className={`status-message ${state.status}`}>{state.message}</p>; }
+/** Renders the small markdown subset the answer prompt allows: paragraphs, bullets, and **bold**. */
+function RichText({ text }) {
+  const blocks = [];
+  for (const line of (text || '').split('\n')) {
+    const bullet = line.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)/);
+    if (bullet) {
+      const last = blocks[blocks.length - 1];
+      if (last?.type === 'list') last.items.push(bullet[1]); else blocks.push({ type: 'list', items: [bullet[1]] });
+    } else if (line.trim()) blocks.push({ type: 'p', text: line });
+  }
+  return <div className="rich-text">{blocks.map((block, index) => block.type === 'list'
+    ? <ul key={index}>{block.items.map((item, itemIndex) => <li key={itemIndex}><Inline text={item} /></li>)}</ul>
+    : <p key={index}><Inline text={block.text} /></p>)}</div>;
+}
+
+function Inline({ text }) {
+  return text.split(/(\*\*[^*]+\*\*|\[[^\]]+, chunk \d+\])/g).map((part, index) => {
+    if (part.startsWith('**') && part.endsWith('**')) return <strong key={index}>{part.slice(2, -2)}</strong>;
+    if (/^\[[^\]]+, chunk \d+\]$/.test(part)) return <cite key={index}>{part.slice(1, -1)}</cite>;
+    return part;
+  });
+}

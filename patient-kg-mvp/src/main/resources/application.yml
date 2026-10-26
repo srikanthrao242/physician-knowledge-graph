@@ -3,10 +3,17 @@ server:
 
 app:
   storage-root: ./uploads
-  chunk-size: 1500
+  # Maximum characters per stored text chunk; chunks hold whole sentences. Smaller chunks give the local
+  # model less text per extraction call and give answers more precise citations.
+  chunk-size: 600
   allegrograph:
     # Example: http://localhost:10035/catalogs/root/repositories/patient-kg/sparql
     sparql-endpoint: ${AGRAPH_SPARQL_ENDPOINT:http://localhost:10035/catalogs/root/repositories/patient-kg/sparql}
     username: ${AGRAPH_USERNAME:}
     password: ${AGRAPH_PASSWORD:}
     graph-uri: ${AGRAPH_GRAPH_URI:https://example.org/graph/patients}
+  chat:
+    # Local Ollama server; patient text is not sent to any external service.
+    ollama-url: ${OLLAMA_URL:http://localhost:11434}
+    model: ${OLLAMA_MODEL:qwen2.5:7b}
+    max-result-rows: 15
