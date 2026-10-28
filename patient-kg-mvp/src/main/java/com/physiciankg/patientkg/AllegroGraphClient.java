@@ -61,7 +61,8 @@ public class AllegroGraphClient {
 
     /**
      * Stores candidate facts extracted from one chunk, each linked to its source chunk and evidence quote,
-     * and marks the chunk as processed so a backfill does not extract it again.
+     * and marks the chunk as processed so a backfill does not extract it again. Nothing is written if the chunk
+     * no longer exists, e.g. because its document was replaced while extraction was running.
      */
     public void storeFacts(String patientId, String chunkUri, List<ClinicalFactExtractor.ClinicalFact> facts, String extractedBy) {
         String patientUri = KG + "patient/" + patientId;
@@ -85,7 +86,28 @@ public class AllegroGraphClient {
                     .append("<").append(patientUri).append("> <").append(KG).append("has").append(fact.type()).append("> <").append(factUri).append("> .\n");
         }
         triples.append("<").append(chunkUri).append("> <").append(KG).append("factsExtractedAt> ").append(now).append(" .\n");
-        executeUpdate("INSERT DATA { GRAPH <" + patientGraphUri(patientId) + "> { " + triples + " } }");
+        String graphUri = patientGraphUri(patientId);
+        executeUpdate("INSERT { GRAPH <" + graphUri + "> { " + triples + " } } WHERE { GRAPH <" + graphUri + "> { <"
+                + chunkUri + "> a <" + KG + "TextChunk> } }");
+    }
+
+    /**
+     * Deletes the patient's documents with this file name, with their chunks and the facts extracted from them,
+     * so uploading the same file again replaces it instead of duplicating it.
+     */
+    public void deleteDocumentsNamed(String patientId, String fileName) {
+        String graphUri = patientGraphUri(patientId);
+        String documents = "?document a kg:Document ; kg:fileName " + literal(fileName) + " .";
+        executeUpdate("""
+                PREFIX kg: <https://example.org/kg/>
+                DELETE { GRAPH <%1$s> { ?owner ?link ?fact . ?fact ?p ?o } }
+                WHERE { GRAPH <%1$s> { %2$s ?chunk kg:partOf ?document . ?fact kg:derivedFrom ?chunk ; ?p ?o .
+                                       OPTIONAL { ?owner ?link ?fact } } };
+                DELETE { GRAPH <%1$s> { ?chunk ?p ?o } }
+                WHERE { GRAPH <%1$s> { %2$s ?chunk kg:partOf ?document ; ?p ?o } };
+                DELETE { GRAPH <%1$s> { ?document ?p ?o } }
+                WHERE { GRAPH <%1$s> { %2$s ?document ?p ?o } }
+                """.formatted(graphUri, documents));
     }
 
     /** Chunks stored before fact extraction existed, or whose extraction failed. */

@@ -9,14 +9,14 @@ This describes the triples the backend writes today. The code that writes them i
 | `kg:` | `https://example.org/kg/` | All classes, predicates, and resources |
 | `xsd:` | `http://www.w3.org/2001/XMLSchema#` | Datatypes (`xsd:dateTime`) |
 
-**One named graph per patient**: `https://example.org/graph/patients/{patientId}` (prefix configurable with `AGRAPH_GRAPH_URI`). Every triple about a patient, including documents, chunks, and facts, is written into that patient's graph. Chat queries are wrapped in `GRAPH <that graph> { … }`, so a query can never read another patient's data.
+**One named graph per patient**: `https://example.org/graph/patients/{patientId}` (prefix configurable with `AGRAPH_GRAPH_URI`). A file that covers several patients is split by MRN on upload, and each patient's part is stored as a separate `kg:Document` in that patient's graph. Every triple about a patient, including documents, chunks, and facts, is written into that patient's graph. Chat queries are wrapped in `GRAPH <that graph> { … }`, so a query can never read another patient's data.
 
 ## Resources and URIs
 
 | Resource | URI pattern | Created when |
 |---|---|---|
 | Patient | `kg:patient/{patientId}` | Referenced on upload (no triples of its own except `kg:has…` links) |
-| Document | `kg:document/{documentId}` (UUID) | Upload |
+| Document | `kg:document/{documentId}` (UUID) | Upload; uploading the same file name again for the patient deletes the earlier document, its chunks, and their facts first |
 | Text chunk | `kg:chunk/{documentId}/{chunkNumber}` (1-based) | Upload |
 | Clinical fact | `kg:fact/{uuid}` | Background fact extraction |
 
@@ -120,6 +120,7 @@ GRAPH <https://example.org/graph/patients/DEMO-1001> {
 - its type is one of the six classes and its status one of the three values;
 - `name` is not empty;
 - `evidenceText` is at least 3 characters and appears **verbatim** in the chunk (case and whitespace are ignored). This keeps the model from inventing facts that the document does not state.
+- the evidence actually states the fact: it contains the fact's value, or a meaningful word of its name (compared by its first five letters, so "diabetic" supports "Diabetes"). Common clinical abbreviations such as BP, NKDA, HTN, and HbA1c count as their expansion. This rejects facts like a medication named "Synthetic Sample" with evidence "NOT A REAL PATIENT RECORD".
 
 ## Querying
 

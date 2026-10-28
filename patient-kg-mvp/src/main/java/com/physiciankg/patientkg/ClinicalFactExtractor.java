@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 
@@ -20,6 +21,20 @@ import org.springframework.stereotype.Service;
 public class ClinicalFactExtractor {
     static final List<String> FACT_TYPES = List.of("Condition", "Medication", "Observation", "Allergy", "Procedure", "FollowUp");
     private static final List<String> STATUSES = List.of("present", "negated", "past");
+    private static final Set<String> GENERIC_WORDS = Set.of(
+            "the", "and", "with", "for", "from", "not", "known", "unknown", "patient", "sample", "synthetic", "other", "none");
+    private static final Map<String, String> ABBREVIATIONS = Map.ofEntries(
+            Map.entry("bp", "blood pressure"), Map.entry("hr", "heart rate pulse"), Map.entry("rr", "respiratory rate"),
+            Map.entry("spo2", "oxygen saturation"), Map.entry("temp", "temperature"), Map.entry("wt", "weight"),
+            Map.entry("bmi", "body mass index"), Map.entry("hba1c", "glycated haemoglobin hemoglobin a1c"),
+            Map.entry("hb", "hemoglobin haemoglobin"), Map.entry("wbc", "white blood cell count"),
+            Map.entry("nkda", "no known drug allergies medication"), Map.entry("nka", "no known allergies"),
+            Map.entry("htn", "hypertension"), Map.entry("dm", "diabetes"), Map.entry("t2dm", "type 2 diabetes"),
+            Map.entry("copd", "chronic obstructive pulmonary disease"), Map.entry("uti", "urinary tract infection"),
+            Map.entry("urti", "upper respiratory tract infection"), Map.entry("sob", "shortness of breath"),
+            Map.entry("ecg", "electrocardiogram"), Map.entry("ekg", "electrocardiogram"),
+            Map.entry("bd", "twice daily"), Map.entry("bid", "twice daily"), Map.entry("od", "once daily"),
+            Map.entry("tds", "three times daily"), Map.entry("tid", "three times daily"));
 
     private static final String SYSTEM_PROMPT = """
             Extract clinical facts from a piece of text from a physician's document. Reply with JSON only.
@@ -84,7 +99,8 @@ public class ClinicalFactExtractor {
                     && !fact.name().isEmpty()
                     && STATUSES.contains(fact.status())
                     && fact.evidence().length() >= 3
-                    && normalizedChunk.contains(normalize(fact.evidence()));
+                    && normalizedChunk.contains(normalize(fact.evidence()))
+                    && evidenceMentions(fact);
             if (valid) {
                 accepted.add(fact);
             } else {
@@ -112,6 +128,32 @@ public class ClinicalFactExtractor {
         schema.putObject("properties").putObject("facts").put("type", "array").set("items", fact);
         schema.putArray("required").add("facts");
         return schema;
+    }
+
+    /**
+     * The evidence must state the fact, not just be a quote from somewhere in the chunk: it has to contain the
+     * fact's value or a meaningful word of its name (compared by its first five letters, so "diabetic" supports
+     * "Diabetes"). Common clinical abbreviations in the evidence count as their expansion.
+     */
+    static boolean evidenceMentions(ClinicalFact fact) {
+        String evidence = normalize(fact.evidence());
+        StringBuilder expanded = new StringBuilder(evidence);
+        for (String word : evidence.split("[^a-z0-9]+")) {
+            String expansion = ABBREVIATIONS.get(word);
+            if (expansion != null) {
+                expanded.append(' ').append(expansion);
+            }
+        }
+        String searchable = expanded.toString();
+        if (!fact.value().isEmpty() && searchable.contains(normalize(fact.value()))) {
+            return true;
+        }
+        for (String word : normalize(fact.name()).split("[^a-z0-9]+")) {
+            if (word.length() >= 3 && !GENERIC_WORDS.contains(word) && searchable.contains(word.substring(0, Math.min(word.length(), 5)))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String clean(String value) {

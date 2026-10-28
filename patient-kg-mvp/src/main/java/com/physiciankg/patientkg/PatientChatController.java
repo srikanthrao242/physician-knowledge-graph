@@ -75,7 +75,7 @@ public class PatientChatController {
 
         String answer = result.rows().isEmpty()
                 ? "I found nothing in this patient's documents for that question. Searched for: " + plan.explanation()
-                : ollamaClient.writeAnswer(question, history, sparql, result);
+                : ollamaClient.writeAnswer(question, history, result);
         return response(answer, sparql, plan.explanation(), result);
     }
 

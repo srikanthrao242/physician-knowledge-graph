@@ -76,9 +76,12 @@ export default function App() {
     try {
       const result = await readResponse(await fetch('/api/documents', { method: 'POST', body: formData }));
       if (result.patientId !== patientId) setPatientId(result.patientId);
-      updateMessage(noticeId, { text: `${result.fileName} saved for MRN ${result.patientId} (${plural(result.chunksStored, 'chunk')}). Extracting clinical facts…` });
+      const saved = result.patients.map((patient) => `MRN ${patient.patientId} (${plural(patient.chunksStored, 'chunk')})`).join(' and ');
+      updateMessage(noticeId, { status: 'success', text: `${result.fileName} saved for ${saved}.` });
       setUploading(false);
-      await followJob(result.jobId, noticeId, result.fileName);
+      // A file covering several patients is split per MRN; each part gets its own extraction job.
+      await Promise.all(result.patients.map((patient) => followJob(patient.jobId,
+        addMessage({ role: 'notice', status: 'loading', text: `MRN ${patient.patientId}: extracting clinical facts…` }), `MRN ${patient.patientId}`)));
     } catch (error) {
       updateMessage(noticeId, { status: 'error', text: `${file.name}: ${readableError(error)}` });
     } finally {

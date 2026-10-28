@@ -95,11 +95,11 @@ The UI is a single chat screen: 📎 uploads a document (extraction progress app
 
 ## Known limitations
 
-- **One MRN per document is assumed.** `PatientIdentifierService` takes the first MRN found; the check that rejects documents with several MRNs is commented out. `sample_physician_documents.pdf` contains `DEMO-1001` and a discharge summary for `DEMO-1002`, so the whole file, and the facts from DEMO-1002's section, are stored under DEMO-1001. Re-enable the check or split documents per patient before relying on answers.
-- **No delete or replace.** Uploading the same file again duplicates its chunks and facts.
+- **Files covering several patients are split by MRN.** Each chunk is stored under the MRN it mentions; chunks without an MRN follow the previous chunk, and a cover page before the first MRN goes to the first patient. A chunk that mentions two MRNs is rejected. `sample_physician_documents.pdf` is stored as DEMO-1001 (8 chunks) and DEMO-1002 (its discharge summary, 2 chunks).
+- **Re-uploading replaces.** Uploading a file with the same name for a patient deletes the earlier document, its chunks, and its facts first. There is no separate delete endpoint.
 - **Extraction is slow on CPU.** Fact extraction runs in the background, one model call per chunk; with Ollama in Docker on macOS (no GPU) that is about 45 s per chunk.
 - **Facts are unverified.** All extracted facts are `kg:Unverified`; there is no clinician review workflow yet.
-- **Small local model.** A 7B model can miss facts or write imperfect SPARQL. The evidence check and query validator limit the damage, and the UI shows the query and rows behind every answer.
+- **Model size matters.** `qwen2.5:7b` is the smallest model that gave reliable results in testing. `llama3.2:1b` labelled page headers and lab notes as medications and copied earlier answers. The evidence check and query validator limit the damage, and the UI shows the query and rows behind every answer.
 
 ## Still not in this MVP
 

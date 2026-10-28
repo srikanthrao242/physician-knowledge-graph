@@ -16,4 +16,4 @@ app:
     # Local Ollama server; patient text is not sent to any external service.
     ollama-url: ${OLLAMA_URL:http://localhost:11434}
     model: ${OLLAMA_MODEL:qwen2.5:7b}
-    max-result-rows: 15
+    max-result-rows: 100

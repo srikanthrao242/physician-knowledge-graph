@@ -1,9 +1,12 @@
 package com.physiciankg.patientkg;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -41,12 +44,24 @@ public class AutoDocumentUploadController {
         }
 
         List<String> chunks = extractionService.extractChunks(file);
-        String patientId = patientIdentifierService.requireSingleMrn(chunks);
+        Map<String, List<String>> chunksByPatient = patientIdentifierService.splitByMrn(chunks);
         String safeFileName = Path.of(file.getOriginalFilename() == null ? "upload" : file.getOriginalFilename()).getFileName().toString();
-        Path patientDirectory = Path.of(properties.storageRoot(), patientId).toAbsolutePath().normalize();
-        Files.createDirectories(patientDirectory);
-        Files.copy(file.getInputStream(), patientDirectory.resolve(safeFileName), StandardCopyOption.REPLACE_EXISTING);
-        return ingestionService.ingest(patientId, safeFileName, chunks);
+
+        List<Map<String, Object>> patients = new ArrayList<>();
+        for (Map.Entry<String, List<String>> entry : chunksByPatient.entrySet()) {
+            Path patientDirectory = Path.of(properties.storageRoot(), entry.getKey()).toAbsolutePath().normalize();
+            Files.createDirectories(patientDirectory);
+            try (InputStream input = file.getInputStream()) {
+                Files.copy(input, patientDirectory.resolve(safeFileName), StandardCopyOption.REPLACE_EXISTING);
+            }
+            patients.add(ingestionService.ingest(entry.getKey(), safeFileName, entry.getValue()));
+        }
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("fileName", safeFileName);
+        result.put("patientId", patients.get(0).get("patientId"));
+        result.put("patients", patients);
+        return result;
     }
 
     @GetMapping("/jobs/{jobId}")

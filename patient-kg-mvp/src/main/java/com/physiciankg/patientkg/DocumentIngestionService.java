@@ -30,7 +30,9 @@ public class DocumentIngestionService {
         this.properties = properties;
     }
 
+    /** Stores the document, replacing any earlier upload with the same file name for this patient. */
     public Map<String, Object> ingest(String patientId, String fileName, List<String> chunks) {
+        allegroGraphClient.deleteDocumentsNamed(patientId, fileName);
         String documentId = allegroGraphClient.storeDocument(patientId, fileName, chunks);
         List<ChunkText> chunkTexts = new ArrayList<>();
         for (int i = 0; i < chunks.size(); i++) {

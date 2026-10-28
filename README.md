@@ -73,7 +73,7 @@ Open **http://localhost:5173**. Always open the UI through this address: opening
 
 The UI is a single chat screen.
 
-1. **Upload**: click 📎 and pick a PDF/JPG/PNG that contains a labelled identifier such as `MRN: 12345` or `Patient ID: DEMO-1001`. The file is saved in about a second and the patient is selected automatically; clinical facts are then extracted in the background, with progress shown in the chat. You can ask questions while extraction runs.
+1. **Upload**: click 📎 and pick a PDF/JPG/PNG that contains a labelled identifier such as `MRN: 12345` or `Patient ID: DEMO-1001`. A file covering several patients is split by MRN, and uploading a file with the same name again replaces the earlier copy. The file is saved in about a second and the patient is selected automatically; clinical facts are then extracted in the background, with progress shown in the chat. You can ask questions while extraction runs.
 2. **Ask**: type a question, or pick a suggestion. Each answer cites `[file, chunk N]`; expand **SPARQL** and **rows** under an answer to see exactly what was run.
 3. **Switch patient**: type another MRN at the top and click **Open**.
 4. **Extract facts** (top bar): processes chunks that have no facts yet, such as documents uploaded before fact extraction existed or uploads where Ollama was unavailable.
@@ -100,4 +100,5 @@ Run Ollama as the native macOS app rather than in Docker when possible. Docker o
 | "llama-server process no longer running" | Ollama ran out of memory; see **Speed** |
 | "Could not reach Ollama" | Start the Ollama app or container |
 | `AllegroGraph request failed: HTTP 401` | Check `AGRAPH_USERNAME` / `AGRAPH_PASSWORD` |
-| Answer mixes in another patient's data | The document contains more than one MRN; see "Known limitations" in `SIMPLE_MVP_IMPLEMENTATION.md` |
+| Wrong or invented facts, answers that repeat the previous answer | Model too small (e.g. `llama3.2:1b`). Use `qwen2.5:7b`, then upload the file again: re-uploading replaces its chunks and facts |
+| Upload rejected: "mentions more than one MRN" | One part of the file names two patients; upload each patient's document separately |
