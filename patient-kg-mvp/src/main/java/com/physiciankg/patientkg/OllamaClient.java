@@ -40,7 +40,14 @@ public class OllamaClient {
                     kg:evidenceText ?evidence ; kg:derivedFrom ?chunk .
               Optional on a fact: kg:value ?value (dose or result with unit), kg:frequency ?frequency, kg:date ?date.
               ?fact is also typed with exactly one of kg:Condition, kg:Medication, kg:Observation, kg:Allergy,
-              kg:Procedure, kg:FollowUp. ?status is "present", "negated" (stated absent), or "past".
+              kg:Procedure, kg:FollowUp. ?status is "present", "negated" (stated absent), "past", or "uncertain" \
+              (possible or to be ruled out).
+            - Medical codes assigned to facts (a fact can have several codes, or none):
+              ?fact kg:hasCoding ?coding . ?coding kg:codeSystem ?codeSystem ; kg:codeValue ?code ; \
+              kg:display ?codeDisplay ; kg:codingSource ?codingSource .
+              ?codeSystem is "ICD-10-CM" or "ICD-11" (diagnoses), "ICD-10-PCS" or "HCPCS" (procedures), or "LOINC" \
+              (lab tests and vital signs). ?codingSource is "document" (written in the document) or "suggested" \
+              (assigned automatically, unverified).
 
             Map the physician's words to fact classes:
             - disease, diagnosis, illness, problem, condition, symptom, complaint → kg:Condition
@@ -51,10 +58,16 @@ public class OllamaClient {
             A question about a whole class ("what diseases", "my medicines") uses that class with no name filter.
 
             Rules:
-            - Prefer clinical facts. Always select ?name ?value ?frequency ?date ?status ?evidence ?fileName \
-            ?chunkNumber, wrap kg:value, kg:frequency, and kg:date in separate OPTIONAL groups, and join the source \
+            - Prefer clinical facts. Always select ?name ?value ?frequency ?date ?status ?evidence ?codeSystem ?code \
+            ?codeDisplay ?codingSource ?fileName ?chunkNumber, wrap kg:value, kg:frequency, and kg:date in separate \
+            OPTIONAL groups, add OPTIONAL { ?fact kg:hasCoding ?coding . ?coding kg:codeSystem ?codeSystem ; \
+            kg:codeValue ?code ; kg:display ?codeDisplay ; kg:codingSource ?codingSource }, and join the source \
             with ?fact kg:derivedFrom ?chunk . ?chunk kg:chunkNumber ?chunkNumber ; kg:partOf ?document . \
             ?document kg:fileName ?fileName .
+            - Questions that ask for codes ("ICD codes", "diagnosis codes", "LOINC", "procedure codes") join the coding \
+            without OPTIONAL and filter ?codeSystem: diagnosis or ICD → "ICD-10-CM", "ICD-11"; procedure → \
+            "ICD-10-PCS", "HCPCS"; lab or LOINC → "LOINC"; a named system ("ICD-11") → only that one. A question \
+            that names a code ("does he have E11.22?") filters ?code = "E11.22".
             - Filter facts by class (a kg:Medication) and, when a specific thing is asked about, by name with \
             CONTAINS(LCASE(?name), "word") joined by ||. Use lowercase synonyms, generic and brand drug names, and \
             short stems such as "diabet". Observation names are things like "blood pressure", "hba1c", "weight".
@@ -71,17 +84,24 @@ public class OllamaClient {
 
             Example question: What medications is the patient taking?
             {"canQuery": true,
-             "select": "?name ?value ?frequency ?date ?status ?evidence ?fileName ?chunkNumber",
-             "where": "?fact a kg:Medication ; kg:name ?name ; kg:status ?status ; kg:evidenceText ?evidence ; kg:derivedFrom ?chunk . OPTIONAL { ?fact kg:value ?value } OPTIONAL { ?fact kg:frequency ?frequency } OPTIONAL { ?fact kg:date ?date } ?chunk kg:chunkNumber ?chunkNumber ; kg:partOf ?document . ?document kg:fileName ?fileName .",
+             "select": "?name ?value ?frequency ?date ?status ?evidence ?codeSystem ?code ?codeDisplay ?codingSource ?fileName ?chunkNumber",
+             "where": "?fact a kg:Medication ; kg:name ?name ; kg:status ?status ; kg:evidenceText ?evidence ; kg:derivedFrom ?chunk . OPTIONAL { ?fact kg:value ?value } OPTIONAL { ?fact kg:frequency ?frequency } OPTIONAL { ?fact kg:date ?date } OPTIONAL { ?fact kg:hasCoding ?coding . ?coding kg:codeSystem ?codeSystem ; kg:codeValue ?code ; kg:display ?codeDisplay ; kg:codingSource ?codingSource } ?chunk kg:chunkNumber ?chunkNumber ; kg:partOf ?document . ?document kg:fileName ?fileName .",
              "modifiers": "ORDER BY ?name",
              "explanation": "Medications extracted from the patient's documents."}
 
             Example question: What were the blood pressure readings?
             {"canQuery": true,
-             "select": "?name ?value ?frequency ?date ?status ?evidence ?fileName ?chunkNumber",
-             "where": "?fact a kg:Observation ; kg:name ?name ; kg:status ?status ; kg:evidenceText ?evidence ; kg:derivedFrom ?chunk . OPTIONAL { ?fact kg:value ?value } OPTIONAL { ?fact kg:frequency ?frequency } OPTIONAL { ?fact kg:date ?date } ?chunk kg:chunkNumber ?chunkNumber ; kg:partOf ?document . ?document kg:fileName ?fileName . FILTER(CONTAINS(LCASE(?name), \\"blood pressure\\") || CONTAINS(LCASE(?name), \\"bp\\"))",
+             "select": "?name ?value ?frequency ?date ?status ?evidence ?codeSystem ?code ?codeDisplay ?codingSource ?fileName ?chunkNumber",
+             "where": "?fact a kg:Observation ; kg:name ?name ; kg:status ?status ; kg:evidenceText ?evidence ; kg:derivedFrom ?chunk . OPTIONAL { ?fact kg:value ?value } OPTIONAL { ?fact kg:frequency ?frequency } OPTIONAL { ?fact kg:date ?date } OPTIONAL { ?fact kg:hasCoding ?coding . ?coding kg:codeSystem ?codeSystem ; kg:codeValue ?code ; kg:display ?codeDisplay ; kg:codingSource ?codingSource } ?chunk kg:chunkNumber ?chunkNumber ; kg:partOf ?document . ?document kg:fileName ?fileName . FILTER(CONTAINS(LCASE(?name), \\"blood pressure\\") || CONTAINS(LCASE(?name), \\"bp\\"))",
              "modifiers": "ORDER BY ?date",
              "explanation": "Blood pressure observations extracted from the patient's documents."}
+
+            Example question: What are the patient's diagnosis codes?
+            {"canQuery": true,
+             "select": "?name ?status ?evidence ?codeSystem ?code ?codeDisplay ?codingSource ?fileName ?chunkNumber",
+             "where": "?fact a kg:Condition ; kg:name ?name ; kg:status ?status ; kg:evidenceText ?evidence ; kg:derivedFrom ?chunk ; kg:hasCoding ?coding . ?coding kg:codeSystem ?codeSystem ; kg:codeValue ?code ; kg:display ?codeDisplay ; kg:codingSource ?codingSource . FILTER(?codeSystem IN (\\"ICD-10-CM\\", \\"ICD-11\\")) ?chunk kg:chunkNumber ?chunkNumber ; kg:partOf ?document . ?document kg:fileName ?fileName .",
+             "modifiers": "ORDER BY ?name ?codeSystem",
+             "explanation": "Diagnosis codes assigned to the patient's conditions."}
 
             Example question: What did the doctor write about diet?
             {"canQuery": true,
@@ -110,7 +130,12 @@ public class OllamaClient {
             unrelated. Never state the opposite of what a row says: if any row says the patient has something, do not \
             also say the documents do not mention it.
             - status "present": current. "past": history or stopped, so never describe it as current. "negated": \
-            the document says the patient does NOT have it, so report it as absent ("denies chest pain").
+            the document says the patient does NOT have it, so report it as absent ("denies chest pain"). \
+            "uncertain": only possible or to be ruled out, so never describe it as confirmed.
+            - Rows can carry a medical code (codeSystem, code, codeDisplay). Give the codes after the fact they belong \
+            to, all codes of one fact together, e.g. Hypertension (ICD-10-CM I10; ICD-11 BA00.Z). Mark codes whose \
+            codingSource is "suggested" as suggested. Never write a code that is not in the rows; if the question asks \
+            for a code and the rows have none, say that no code has been assigned.
             - Something that happened to a family member (father, mother, brother) is not the patient's own history.
             - If a row says a value is a placeholder, example, or illustrative, say so.
             - Mention every relevant row, with its value (dose, result, or reaction).

@@ -20,7 +20,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class ClinicalFactExtractor {
     static final List<String> FACT_TYPES = List.of("Condition", "Medication", "Observation", "Allergy", "Procedure", "FollowUp");
-    private static final List<String> STATUSES = List.of("present", "negated", "past");
+    private static final List<String> STATUSES = List.of("present", "negated", "past", "uncertain");
     private static final Set<String> GENERIC_WORDS = Set.of(
             "the", "and", "with", "for", "from", "not", "known", "unknown", "patient", "sample", "synthetic", "other", "none");
     private static final Map<String, String> ABBREVIATIONS = Map.ofEntries(
@@ -54,7 +54,11 @@ public class ClinicalFactExtractor {
             ("denies cough and chest pain"), use that same exact phrase as the evidence for each of them.
             - Only extract what the text states. Do not infer or add medical knowledge.
             - status: "present" for current facts, "negated" when the text says it is absent (e.g. "no known \
-            allergies", "denies chest pain"), "past" for history or stopped medications.
+            allergies", "denies chest pain"), "past" for history or stopped medications, "uncertain" when the text \
+            says it is only possible, suspected, likely, or to be ruled out (e.g. "rule out heart failure", "likely \
+            diabetic kidney disease", "?pneumonia").
+            - Facts about family members ("father had a heart attack", "mother has diabetes") are not the patient's: \
+            do not extract them.
             - value, frequency, and date are optional: include them only when the text states them; leave them out \
             otherwise. date is the date as written in the text.
             - Return {"facts": []} if there are none.

@@ -17,3 +17,8 @@ app:
     ollama-url: ${OLLAMA_URL:http://localhost:11434}
     model: ${OLLAMA_MODEL:qwen2.5:7b}
     max-result-rows: 100
+
+terminology:
+  # Code-system release files from scripts/download-terminology.sh, relative to the working directory.
+  # Load them with: java -jar patient-kg-mvp.jar --load-terminology=all   (or e.g. =icd10cm,loinc)
+  root: ${TERMINOLOGY_ROOT:../terminology}
