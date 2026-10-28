@@ -18,18 +18,21 @@ import org.springframework.web.multipart.MultipartFile;
 @RequestMapping("/api/patients/{patientId}")
 public class DocumentController {
     private final TextExtractionService extractionService;
+    private final DocumentIngestionService ingestionService;
     private final AllegroGraphClient allegroGraphClient;
     private final AppProperties properties;
 
-    public DocumentController(TextExtractionService extractionService, AllegroGraphClient allegroGraphClient, AppProperties properties) {
+    public DocumentController(TextExtractionService extractionService, DocumentIngestionService ingestionService,
+                              AllegroGraphClient allegroGraphClient, AppProperties properties) {
         this.extractionService = extractionService;
+        this.ingestionService = ingestionService;
         this.allegroGraphClient = allegroGraphClient;
         this.properties = properties;
     }
 
     @PostMapping("/documents")
     public Map<String, Object> upload(@PathVariable String patientId, @RequestParam("file") MultipartFile file) throws IOException {
-        requireSafePatientId(patientId);
+        PatientIds.requireSafe(patientId);
         if (file.isEmpty()) {
             throw new IllegalArgumentException("Upload a non-empty file");
         }
@@ -39,23 +42,21 @@ public class DocumentController {
         Files.createDirectories(patientDirectory);
         String safeFileName = Path.of(file.getOriginalFilename() == null ? "upload" : file.getOriginalFilename()).getFileName().toString();
         Files.copy(file.getInputStream(), patientDirectory.resolve(safeFileName), StandardCopyOption.REPLACE_EXISTING);
-        String documentId = allegroGraphClient.storeDocument(patientId, safeFileName, chunks);
+        return ingestionService.ingest(patientId, safeFileName, chunks);
+    }
 
-        return Map.of("documentId", documentId, "patientId", patientId, "chunksStored", chunks.size(), "status", "EXTRACTED");
+    @PostMapping("/extract-facts")
+    public Map<String, Object> extractMissingFacts(@PathVariable String patientId) {
+        PatientIds.requireSafe(patientId);
+        return ingestionService.extractMissingFacts(patientId);
     }
 
     @GetMapping("/search")
     public Map<String, Object> search(@PathVariable String patientId, @RequestParam String text) {
-        requireSafePatientId(patientId);
+        PatientIds.requireSafe(patientId);
         if (text.isBlank() || text.length() > 200) {
             throw new IllegalArgumentException("Search text must contain 1 to 200 characters");
         }
         return Map.of("patientId", patientId, "query", text, "matches", allegroGraphClient.searchPatientText(patientId, text));
-    }
-
-    private void requireSafePatientId(String patientId) {
-        if (!patientId.matches("[A-Za-z0-9_-]{1,64}")) {
-            throw new IllegalArgumentException("Patient ID must contain only letters, numbers, underscores, or hyphens");
-        }
     }
 }

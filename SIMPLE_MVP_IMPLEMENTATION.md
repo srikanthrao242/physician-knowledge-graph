@@ -2,7 +2,7 @@
 
 ## Scope
 
-Implement this path before adding a UI, handwriting extraction, medical AI, graph visualization, or natural-language-to-SPARQL.
+This path was implemented first (stage 1). Fact extraction and natural-language chat were added afterwards (stage 2, below).
 
 ```text
 Physician selects a patient
@@ -69,13 +69,42 @@ LIMIT 50
 
 Confirm the exact index name/configuration and the current AllegroGraph version before enabling this query in production.
 
-## Not in this MVP
+## Stage 2 (implemented): facts and natural-language chat
 
-- automatic patient matching;
+Implemented on 2026-10-26, all with a local Ollama model (`qwen2.5:7b` by default) so no document text leaves the machine.
+
+```text
+Upload
+  → Tika text → MRN detected from labelled identifier (POST /api/documents)
+  → sentence-aware chunks (≤ 600 characters) stored as kg:TextChunk
+  → per chunk, the model returns candidate facts with a verbatim evidence quote
+  → server keeps a fact only if the quote is found in the chunk
+  → facts stored as kg:ClinicalFact + kg:Condition / kg:Medication / kg:Observation /
+    kg:Allergy / kg:Procedure / kg:FollowUp, kg:derivedFrom the chunk, kg:Unverified
+
+Chat (POST /api/patients/{id}/chat)
+  → model writes the SELECT list, WHERE body, and ORDER/GROUP BY as JSON
+  → PatientSparqlBuilder wraps the body in GRAPH <patient graph>, adds LIMIT,
+    rejects GRAPH/SERVICE/FROM/updates/comments/unbalanced braces
+  → one retry with the error if the query is rejected or fails
+  → fact query empty → retry as chunk-text search
+  → model writes the answer from the result rows only, citing [file, chunk N]
+```
+
+The UI is a single chat screen: 📎 uploads a document (extraction progress appears in the chat), answers show the generated SPARQL and raw rows, and **Extract facts** backfills documents uploaded before this stage.
+
+## Known limitations
+
+- **Files covering several patients are split by MRN.** Each chunk is stored under the MRN it mentions; chunks without an MRN follow the previous chunk, and a cover page before the first MRN goes to the first patient. A chunk that mentions two MRNs is rejected. `sample_physician_documents.pdf` is stored as DEMO-1001 (8 chunks) and DEMO-1002 (its discharge summary, 2 chunks).
+- **Re-uploading replaces.** Uploading a file with the same name for a patient deletes the earlier document, its chunks, and its facts first. There is no separate delete endpoint.
+- **Extraction is slow on CPU.** Fact extraction runs in the background, one model call per chunk; with Ollama in Docker on macOS (no GPU) that is about 45 s per chunk.
+- **Facts are unverified.** All extracted facts are `kg:Unverified`; there is no clinician review workflow yet.
+- **Model size matters.** `qwen2.5:7b` is the smallest model that gave reliable results in testing. `llama3.2:1b` labelled page headers and lab notes as medications and copied earlier answers. The evidence check and query validator limit the damage, and the UI shows the query and rows behind every answer.
+
+## Still not in this MVP
+
 - Tesseract or handwriting OCR setup;
-- extraction of diagnoses, doses, or allergies;
-- clinician review workflow;
-- natural-language clinical answers;
+- clinician review workflow and verified-facts graph;
+- terminology normalization (RxNorm, SNOMED CT);
+- graph visualization and timeline;
 - production authorization, audit, or compliance controls.
-
-Those are the next stages after the upload, extraction, storage, and patient-scoped search path is demonstrated with de-identified documents.

@@ -368,3 +368,18 @@ Typed/scanned physician note
 ```
 
 Add handwritten clinical notes only after this typed/scanned workflow, review process, provenance model, and security controls are working reliably.
+
+## 15. Implementation status (2026-10-26)
+
+| Area | Status |
+|---|---|
+| PDF/image upload, Tika text extraction | Done |
+| Patient matching by MRN | Done for one labelled MRN per document; multi-MRN documents are not yet rejected or split |
+| Page-aware chunking | Sentence-aware chunks (≤ 600 characters); page numbers not yet kept |
+| Clinical fact extraction | Done with a local Ollama model; facts stored only when their evidence quote is found in the chunk |
+| Candidate vs verified facts | Facts stored as `kg:Unverified` in the patient graph; review workflow and separate verified graph not started |
+| Natural-language-to-safe-SPARQL | Done: model writes query parts, server scopes them to the patient graph and blocks updates/federation |
+| Evidence-cited answers | Done: answers cite `[file, chunk N]`; UI shows generated SPARQL and rows |
+| External LLM use (§12) | Avoided: Ollama runs locally |
+| Timeline, graph visualization, OCR, auth, audit | Not started |
+
