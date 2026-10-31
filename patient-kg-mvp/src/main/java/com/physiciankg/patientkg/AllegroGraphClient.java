@@ -20,7 +20,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class AllegroGraphClient {
-    private static final String KG = "https://example.org/kg/";
+    static final String KG = "https://example.org/kg/";
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
     private final AppProperties properties;
@@ -92,14 +92,85 @@ public class AllegroGraphClient {
     }
 
     /**
-     * Deletes the patient's documents with this file name, with their chunks and the facts extracted from them,
-     * so uploading the same file again replaces it instead of duplicating it.
+     * Stores the codes assigned to a chunk's facts, each as a kg:Coding linked from its fact, and marks the chunk as
+     * coded so a retry does not code it again. Nothing is written if the chunk no longer exists.
+     */
+    public void storeCodings(String patientId, String chunkUri, List<ClinicalCoder.Coding> codings, String codedBy) {
+        String now = "\"" + Instant.now() + "\"^^<http://www.w3.org/2001/XMLSchema#dateTime>";
+        StringBuilder triples = new StringBuilder();
+        for (ClinicalCoder.Coding coding : codings) {
+            String codingUri = KG + "coding/" + UUID.randomUUID();
+            triples.append("<").append(coding.factUri()).append("> <").append(KG).append("hasCoding> <").append(codingUri).append("> .\n")
+                    .append("<").append(codingUri).append("> a <").append(KG).append("Coding> ; ")
+                    .append("<").append(KG).append("code> <").append(TerminologyLoader.codeUri(coding.system(), coding.code())).append("> ; ")
+                    .append("<").append(KG).append("codeSystem> ").append(literal(coding.system().label)).append(" ; ")
+                    .append("<").append(KG).append("codeSystemVersion> ").append(literal(coding.version())).append(" ; ")
+                    .append("<").append(KG).append("codeValue> ").append(literal(coding.code())).append(" ; ")
+                    .append("<").append(KG).append("display> ").append(literal(coding.display())).append(" ; ")
+                    .append("<").append(KG).append("codingSource> ").append(literal(coding.source())).append(" ; ")
+                    .append("<").append(KG).append("confidence> ").append(literal(coding.confidence())).append(" ; ")
+                    .append("<").append(KG).append("verificationStatus> <").append(KG).append("Unverified> ; ")
+                    .append("<").append(KG).append("codedBy> ").append(literal(codedBy)).append(" ; ")
+                    .append("<").append(KG).append("codedAt> ").append(now).append(" .\n");
+        }
+        triples.append("<").append(chunkUri).append("> <").append(KG).append("codesAssignedAt> ").append(now).append(" .\n");
+        String graphUri = patientGraphUri(patientId);
+        executeUpdate("INSERT { GRAPH <" + graphUri + "> { " + triples + " } } WHERE { GRAPH <" + graphUri + "> { <"
+                + chunkUri + "> a <" + KG + "TextChunk> } }");
+    }
+
+    /** The chunk's text and its facts (one row per fact; a chunk without facts gives one row without ?fact). */
+    public QueryResult factsForCoding(String patientId, String chunkUri) {
+        return select("""
+                PREFIX kg: <https://example.org/kg/>
+                SELECT ?chunk ?chunkText ?fact ?type ?name ?value ?status ?evidence
+                WHERE {
+                  GRAPH <%s> {
+                    BIND(<%s> AS ?chunk)
+                    ?chunk kg:text ?chunkText .
+                    OPTIONAL { ?fact kg:derivedFrom ?chunk ; kg:factType ?type ; kg:name ?name ; kg:status ?status ;
+                                     kg:evidenceText ?evidence . OPTIONAL { ?fact kg:value ?value } }
+                  }
+                }
+                """.formatted(patientGraphUri(patientId), chunkUri));
+    }
+
+    /** Chunks whose facts were extracted but not yet coded, e.g. because no code systems were loaded at the time. */
+    public QueryResult chunksWithoutCodes(String patientId) {
+        return select("""
+                PREFIX kg: <https://example.org/kg/>
+                SELECT ?chunk ?chunkText
+                WHERE {
+                  GRAPH <%s> {
+                    ?chunk a kg:TextChunk ; kg:text ?chunkText ; kg:factsExtractedAt ?extractedAt .
+                    FILTER NOT EXISTS { ?chunk kg:codesAssignedAt ?codedAt }
+                  }
+                }
+                """.formatted(patientGraphUri(patientId)));
+    }
+
+    /** The current loaded version of each code system, from the terminology metadata graph. */
+    public QueryResult currentTerminology() {
+        return select("""
+                PREFIX kg: <https://example.org/kg/>
+                SELECT ?system ?version ?graph
+                WHERE { GRAPH <%s> { ?v a kg:CodeSystemVersion ; kg:codeSystem ?system ; kg:version ?version ;
+                                         kg:graph ?graph ; kg:current true } }
+                """.formatted(TerminologyLoader.GRAPH_BASE));
+    }
+
+    /**
+     * Deletes the patient's documents with this file name, with their chunks, the facts extracted from them, and
+     * the codes assigned to those facts, so uploading the same file again replaces it instead of duplicating it.
      */
     public void deleteDocumentsNamed(String patientId, String fileName) {
         String graphUri = patientGraphUri(patientId);
         String documents = "?document a kg:Document ; kg:fileName " + literal(fileName) + " .";
         executeUpdate("""
                 PREFIX kg: <https://example.org/kg/>
+                DELETE { GRAPH <%1$s> { ?coding ?p ?o } }
+                WHERE { GRAPH <%1$s> { %2$s ?chunk kg:partOf ?document . ?fact kg:derivedFrom ?chunk ; kg:hasCoding ?coding .
+                                       ?coding ?p ?o } };
                 DELETE { GRAPH <%1$s> { ?owner ?link ?fact . ?fact ?p ?o } }
                 WHERE { GRAPH <%1$s> { %2$s ?chunk kg:partOf ?document . ?fact kg:derivedFrom ?chunk ; ?p ?o .
                                        OPTIONAL { ?owner ?link ?fact } } };
@@ -194,6 +265,44 @@ public class AllegroGraphClient {
         }
     }
 
+    /** Adds N-Quads with AllegroGraph's statements endpoint, which is far faster than SPARQL INSERT for bulk loads. */
+    public void addNQuads(String nquads) {
+        send(HttpRequest.newBuilder(repositoryUri("/statements"))
+                .header("Content-Type", "text/x-nquads")
+                .POST(HttpRequest.BodyPublishers.ofString(nquads, StandardCharsets.UTF_8)));
+    }
+
+    public void dropGraph(String graphUri) {
+        executeUpdate("DROP SILENT GRAPH <" + graphUri + ">");
+    }
+
+    public void update(String update) {
+        executeUpdate(update);
+    }
+
+    /**
+     * Creates a free-text index over the literals of these predicates, with English stemming, unless an index with
+     * this name already exists. AllegroGraph keeps the index up to date as statements are added.
+     */
+    public boolean ensureFreetextIndex(String name, List<String> predicateUris) {
+        try {
+            JsonNode existing = objectMapper.readTree(send(HttpRequest.newBuilder(repositoryUri("/freetext/indices"))
+                    .header("Accept", "application/json").GET()));
+            for (JsonNode index : existing) {
+                if (index.asText().equals(name)) {
+                    return false;
+                }
+            }
+        } catch (IOException exception) {
+            throw new IllegalStateException("AllegroGraph returned invalid JSON", exception);
+        }
+        StringBuilder query = new StringBuilder("?wordFilter=stem.english&minimumWordSize=2");
+        predicateUris.forEach(predicate -> query.append("&predicate=").append(URLEncoder.encode("<" + predicate + ">", StandardCharsets.UTF_8)));
+        send(HttpRequest.newBuilder(repositoryUri("/freetext/indices/" + URLEncoder.encode(name, StandardCharsets.UTF_8) + query))
+                .PUT(HttpRequest.BodyPublishers.noBody()));
+        return true;
+    }
+
     private void executeUpdate(String update) {
         sendForm("update", update, "application/sparql-results+json");
     }
@@ -205,10 +314,13 @@ public class AllegroGraphClient {
 
     private String sendForm(String parameterName, String statement, String accept) {
         String form = parameterName + "=" + URLEncoder.encode(statement, StandardCharsets.UTF_8);
-        HttpRequest.Builder request = HttpRequest.newBuilder(endpointUri())
+        return send(HttpRequest.newBuilder(endpointUri())
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .header("Accept", accept)
-                .POST(HttpRequest.BodyPublishers.ofString(form));
+                .POST(HttpRequest.BodyPublishers.ofString(form)));
+    }
+
+    private String send(HttpRequest.Builder request) {
         addBasicAuthentication(request);
         try {
             HttpResponse<String> response = httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString());
@@ -245,7 +357,16 @@ public class AllegroGraphClient {
         }
     }
 
-    private String literal(String value) {
+    /** The repository's REST URL plus path, e.g. …/repositories/patient-kg/statements, derived from the SPARQL endpoint. */
+    private URI repositoryUri(String path) {
+        String endpoint = endpointUri().toString();
+        if (!endpoint.endsWith("/sparql")) {
+            throw new IllegalStateException("AGRAPH_SPARQL_ENDPOINT must end with /sparql, e.g. http://host:10035/repositories/patient-kg/sparql");
+        }
+        return URI.create(endpoint.substring(0, endpoint.length() - "/sparql".length()) + path);
+    }
+
+    static String literal(String value) {
         return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "") + "\"";
     }
 

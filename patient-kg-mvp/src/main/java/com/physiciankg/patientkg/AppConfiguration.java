@@ -5,7 +5,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 
 @org.springframework.context.annotation.Configuration
-@EnableConfigurationProperties(AppProperties.class)
+@EnableConfigurationProperties({AppProperties.class, TerminologyProperties.class})
 public class AppConfiguration {
     @Bean
     HttpClient httpClient() {

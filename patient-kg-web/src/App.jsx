@@ -56,15 +56,17 @@ export default function App() {
       }
       if (job.status === 'DONE') {
         const discarded = job.factsRejected ? `, ${plural(job.factsRejected, 'unsupported fact')} discarded` : '';
-        updateMessage(noticeId, { status: 'success', text: `${label}: ${plural(job.factsStored, 'clinical fact')} extracted from ${plural(job.chunksTotal, 'chunk')}${discarded}.` });
+        const codes = job.codingEnabled ? ` ${plural(job.codesStored, 'medical code')} assigned.` : ' No code systems are loaded, so no medical codes were assigned.';
+        updateMessage(noticeId, { status: 'success', text: `${label}: ${plural(job.factsStored, 'clinical fact')} extracted from ${plural(job.chunksTotal, 'chunk')}${discarded}.${codes}` });
         return;
       }
       if (job.status === 'FAILED') {
-        updateMessage(noticeId, { status: 'error', text: `${label}: fact extraction stopped after ${job.chunksDone}/${job.chunksTotal} chunks. ${job.error} Use "Extract facts" to retry.` });
+        updateMessage(noticeId, { status: 'error', text: `${label}: fact extraction and coding stopped after ${job.chunksDone}/${job.chunksTotal} chunks. ${job.error} Use "Extract facts" to retry.` });
         return;
       }
-      const progress = job.status === 'QUEUED' ? 'waiting for the model' : `${job.chunksDone}/${job.chunksTotal} chunks, ${plural(job.factsStored, 'fact')} so far`;
-      updateMessage(noticeId, { text: `${label}: extracting clinical facts (${progress})…` });
+      const codes = job.codingEnabled ? `, ${plural(job.codesStored, 'code')}` : '';
+      const progress = job.status === 'QUEUED' ? 'waiting for the model' : `${job.chunksDone}/${job.chunksTotal} chunks, ${plural(job.factsStored, 'fact')}${codes} so far`;
+      updateMessage(noticeId, { text: `${label}: extracting clinical facts and codes (${progress})…` });
     }
   }
 
@@ -90,11 +92,11 @@ export default function App() {
   }
 
   async function extractMissingFacts() {
-    const noticeId = addMessage({ role: 'notice', status: 'loading', text: 'Looking for documents without extracted facts…' });
+    const noticeId = addMessage({ role: 'notice', status: 'loading', text: 'Looking for documents without extracted facts or codes…' });
     try {
       const result = await readResponse(await fetch(`/api/patients/${encodeURIComponent(patientId)}/extract-facts`, { method: 'POST' }));
       if (!result.jobId) {
-        updateMessage(noticeId, { status: 'success', text: 'All documents already have extracted facts.' });
+        updateMessage(noticeId, { status: 'success', text: 'All documents already have extracted facts and codes.' });
         return;
       }
       await followJob(result.jobId, noticeId, `MRN ${patientId}`);
@@ -142,7 +144,7 @@ function TopBar({ patientId, onPatientChange, onExtractFacts }) {
       <label className="sr-only" htmlFor="patient-id">Patient MRN</label>
       <input id="patient-id" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Patient MRN" pattern="[A-Za-z0-9_-]{1,64}" />
       {next && next !== patientId && <button type="submit">Open</button>}
-      {patientId && next === patientId && <button type="button" className="ghost" onClick={onExtractFacts} title="Extract clinical facts from documents that have none yet">Extract facts</button>}
+      {patientId && next === patientId && <button type="button" className="ghost" onClick={onExtractFacts} title="Extract clinical facts and medical codes for documents that have none yet">Extract facts</button>}
     </form>
   </header>;
 }

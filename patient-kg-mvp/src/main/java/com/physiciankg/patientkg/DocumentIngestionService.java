@@ -13,8 +13,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.stereotype.Service;
 
 /**
- * Stores an uploaded document's chunks immediately, then extracts candidate clinical facts in a background job.
- * Jobs run one at a time because each chunk is a local-model call; progress is read with {@link #jobStatus(String)}.
+ * Stores an uploaded document's chunks immediately, then extracts candidate clinical facts and assigns medical codes
+ * to them in a background job, chunk by chunk. Jobs run one at a time because each chunk is a local-model call;
+ * progress is read with {@link #jobStatus(String)}. Coding is skipped while no code systems are loaded.
  */
 @Service
 public class DocumentIngestionService {
@@ -22,11 +23,14 @@ public class DocumentIngestionService {
     private final Map<String, Job> jobs = new ConcurrentHashMap<>();
     private final AllegroGraphClient allegroGraphClient;
     private final ClinicalFactExtractor factExtractor;
+    private final ClinicalCoder coder;
     private final AppProperties properties;
 
-    public DocumentIngestionService(AllegroGraphClient allegroGraphClient, ClinicalFactExtractor factExtractor, AppProperties properties) {
+    public DocumentIngestionService(AllegroGraphClient allegroGraphClient, ClinicalFactExtractor factExtractor,
+                                    ClinicalCoder coder, AppProperties properties) {
         this.allegroGraphClient = allegroGraphClient;
         this.factExtractor = factExtractor;
+        this.coder = coder;
         this.properties = properties;
     }
 
@@ -36,7 +40,7 @@ public class DocumentIngestionService {
         String documentId = allegroGraphClient.storeDocument(patientId, fileName, chunks);
         List<ChunkText> chunkTexts = new ArrayList<>();
         for (int i = 0; i < chunks.size(); i++) {
-            chunkTexts.add(new ChunkText(AllegroGraphClient.chunkUri(documentId, i + 1), chunks.get(i)));
+            chunkTexts.add(new ChunkText(AllegroGraphClient.chunkUri(documentId, i + 1), chunks.get(i), true));
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -48,11 +52,18 @@ public class DocumentIngestionService {
         return result;
     }
 
-    /** Queues extraction for chunks that have no facts yet, e.g. documents uploaded before extraction was added. */
+    /**
+     * Queues extraction for chunks that have no facts yet, e.g. documents uploaded before extraction was added, and
+     * coding for chunks whose facts have no codes yet, e.g. because the code systems were loaded afterwards.
+     */
     public Map<String, Object> extractMissingFacts(String patientId) {
-        List<ChunkText> chunkTexts = allegroGraphClient.chunksWithoutFacts(patientId).rows().stream()
-                .map(row -> new ChunkText(row.get("chunk"), row.get("chunkText")))
-                .toList();
+        List<ChunkText> chunkTexts = new ArrayList<>();
+        allegroGraphClient.chunksWithoutFacts(patientId).rows()
+                .forEach(row -> chunkTexts.add(new ChunkText(row.get("chunk"), row.get("chunkText"), true)));
+        if (!coder.loadedSystems().isEmpty()) {
+            allegroGraphClient.chunksWithoutCodes(patientId).rows()
+                    .forEach(row -> chunkTexts.add(new ChunkText(row.get("chunk"), row.get("chunkText"), false)));
+        }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("patientId", patientId);
         result.put("chunksQueued", chunkTexts.size());
@@ -73,6 +84,8 @@ public class DocumentIngestionService {
         status.put("chunksTotal", job.chunksTotal);
         status.put("factsStored", job.factsStored.get());
         status.put("factsRejected", job.factsRejected.get());
+        status.put("codesStored", job.codesStored.get());
+        status.put("codingEnabled", job.codingEnabled);
         if (job.error != null) {
             status.put("error", job.error);
         }
@@ -93,12 +106,22 @@ public class DocumentIngestionService {
      */
     private void run(Job job, List<ChunkText> chunks) {
         job.status = "RUNNING";
+        String model = "ollama:" + properties.chat().model();
         try {
+            Map<CodeSystem, ClinicalCoder.LoadedSystem> codeSystems = coder.loadedSystems();
+            job.codingEnabled = !codeSystems.isEmpty();
             for (ChunkText chunk : chunks) {
-                ClinicalFactExtractor.Extraction extraction = factExtractor.extract(chunk.text());
-                allegroGraphClient.storeFacts(job.patientId, chunk.uri(), extraction.facts(), "ollama:" + properties.chat().model());
-                job.factsStored.addAndGet(extraction.facts().size());
-                job.factsRejected.addAndGet(extraction.rejected());
+                if (chunk.extractFacts()) {
+                    ClinicalFactExtractor.Extraction extraction = factExtractor.extract(chunk.text());
+                    allegroGraphClient.storeFacts(job.patientId, chunk.uri(), extraction.facts(), model);
+                    job.factsStored.addAndGet(extraction.facts().size());
+                    job.factsRejected.addAndGet(extraction.rejected());
+                }
+                if (job.codingEnabled) {
+                    List<ClinicalCoder.Coding> codings = coder.code(chunk.text(), factsToCode(job.patientId, chunk.uri()), codeSystems);
+                    allegroGraphClient.storeCodings(job.patientId, chunk.uri(), codings, model);
+                    job.codesStored.addAndGet(codings.size());
+                }
                 job.chunksDone.incrementAndGet();
             }
             job.status = "DONE";
@@ -108,12 +131,21 @@ public class DocumentIngestionService {
         }
     }
 
+    private List<ClinicalCoder.FactToCode> factsToCode(String patientId, String chunkUri) {
+        return allegroGraphClient.factsForCoding(patientId, chunkUri).rows().stream()
+                .filter(row -> row.containsKey("fact"))
+                .map(row -> new ClinicalCoder.FactToCode(row.get("fact"), row.get("type"), row.get("name"),
+                        row.getOrDefault("value", ""), row.get("status"), row.get("evidence")))
+                .toList();
+    }
+
     @PreDestroy
     void shutdown() {
         executor.shutdownNow();
     }
 
-    private record ChunkText(String uri, String text) {
+    /** extractFacts is false for a chunk whose facts are already stored and only need codes. */
+    private record ChunkText(String uri, String text, boolean extractFacts) {
     }
 
     private static final class Job {
@@ -122,6 +154,8 @@ public class DocumentIngestionService {
         private final AtomicInteger chunksDone = new AtomicInteger();
         private final AtomicInteger factsStored = new AtomicInteger();
         private final AtomicInteger factsRejected = new AtomicInteger();
+        private final AtomicInteger codesStored = new AtomicInteger();
+        private volatile boolean codingEnabled;
         private volatile String status = "QUEUED";
         private volatile String error;
 
