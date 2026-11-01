@@ -10,11 +10,13 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
 
@@ -31,7 +33,7 @@ public class AllegroGraphClient {
         this.properties = properties;
     }
 
-    public String storeDocument(String patientId, String fileName, List<String> chunks) {
+    public String storeDocument(String patientId, String fileName, Optional<LocalDate> documentDate, List<String> chunks) {
         String documentId = UUID.randomUUID().toString();
         String documentUri = KG + "document/" + documentId;
         String patientUri = KG + "patient/" + patientId;
@@ -41,6 +43,7 @@ public class AllegroGraphClient {
         triples.append("<").append(documentUri).append("> a <").append(KG).append("Document> ; ")
                 .append("<").append(KG).append("belongsToPatient> <").append(patientUri).append("> ; ")
                 .append("<").append(KG).append("fileName> ").append(literal(fileName)).append(" .\n");
+        documentDate.ifPresent(date -> triples.append(documentDateTriple(documentUri, date)));
 
         for (int i = 0; i < chunks.size(); i++) {
             String chunkUri = chunkUri(documentId, i + 1);
@@ -57,6 +60,42 @@ public class AllegroGraphClient {
 
     public static String chunkUri(String documentId, int chunkNumber) {
         return KG + "chunk/" + documentId + "/" + chunkNumber;
+    }
+
+    private static String documentDateTriple(String documentUri, LocalDate date) {
+        return "<" + documentUri + "> <" + KG + "documentDate> \"" + date + "\"^^<http://www.w3.org/2001/XMLSchema#date> .\n";
+    }
+
+    public void storeDocumentDate(String patientId, String documentUri, LocalDate date) {
+        executeUpdate("INSERT DATA { GRAPH <" + patientGraphUri(patientId) + "> { " + documentDateTriple(documentUri, date) + " } }");
+    }
+
+    /** The chunks of documents without a date, in reading order, e.g. documents uploaded before dates were stored. */
+    public QueryResult chunksOfUndatedDocuments(String patientId) {
+        return select("""
+                PREFIX kg: <https://example.org/kg/>
+                SELECT ?document ?chunkText
+                WHERE {
+                  GRAPH <%s> {
+                    ?document a kg:Document .
+                    FILTER NOT EXISTS { ?document kg:documentDate ?date }
+                    ?chunk kg:partOf ?document ; kg:chunkNumber ?chunkNumber ; kg:text ?chunkText .
+                  }
+                }
+                ORDER BY ?document ?chunkNumber
+                """.formatted(patientGraphUri(patientId)));
+    }
+
+    /** The date of each of the patient's documents that has one, by file name. */
+    public Map<String, String> documentDates(String patientId) {
+        Map<String, String> dates = new LinkedHashMap<>();
+        select("""
+                PREFIX kg: <https://example.org/kg/>
+                SELECT ?fileName ?documentDate
+                WHERE { GRAPH <%s> { ?document a kg:Document ; kg:fileName ?fileName ; kg:documentDate ?documentDate } }
+                """.formatted(patientGraphUri(patientId)))
+                .rows().forEach(row -> dates.put(row.get("fileName"), row.get("documentDate")));
+        return dates;
     }
 
     /**

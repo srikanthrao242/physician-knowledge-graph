@@ -11,6 +11,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 
 /**
@@ -35,6 +37,9 @@ public class ClinicalFactExtractor {
             Map.entry("ecg", "electrocardiogram"), Map.entry("ekg", "electrocardiogram"),
             Map.entry("bd", "twice daily"), Map.entry("bid", "twice daily"), Map.entry("od", "once daily"),
             Map.entry("tds", "three times daily"), Map.entry("tid", "three times daily"));
+
+    private static final Pattern DOSE_CHANGE = Pattern.compile(
+            "(?i)\\b(?:reduc|decreas|lower|increas|rais|chang|adjust|titrat)\\w*\\b[^.]*?\\bfrom\\s+\\d[\\d.,]*\\s*[a-z]+\\s+to\\s+(\\d[\\d.,]*\\s*[a-z]+)");
 
     private static final String SYSTEM_PROMPT = """
             Extract clinical facts from a piece of text from a physician's document. Reply with JSON only.
@@ -95,10 +100,10 @@ public class ClinicalFactExtractor {
         Set<ClinicalFact> accepted = new LinkedHashSet<>();
         int rejected = 0;
         for (JsonNode node : facts) {
-            ClinicalFact fact = new ClinicalFact(
+            ClinicalFact fact = withNewDose(new ClinicalFact(
                     node.path("type").asText(""), clean(node.path("name").asText("")), clean(node.path("value").asText("")),
                     clean(node.path("frequency").asText("")), clean(node.path("date").asText("")),
-                    node.path("status").asText("present"), clean(node.path("evidence").asText("")));
+                    node.path("status").asText("present"), clean(node.path("evidence").asText(""))));
             boolean valid = FACT_TYPES.contains(fact.type())
                     && !fact.name().isEmpty()
                     && STATUSES.contains(fact.status())
@@ -112,6 +117,20 @@ public class ClinicalFactExtractor {
             }
         }
         return new Extraction(new ArrayList<>(accepted), rejected);
+    }
+
+    /**
+     * "Reduce lisinopril from 40 mg to 20 mg" means the drug continues at the new dose, but the model tends to mark it
+     * "past" and leave the dose out. This is decided here because changing the prompt made the model drop other facts.
+     * Uncertain or negated changes ("consider reducing") stay as they are.
+     */
+    static ClinicalFact withNewDose(ClinicalFact fact) {
+        Matcher doseChange = DOSE_CHANGE.matcher(fact.evidence());
+        if (!fact.type().equals("Medication") || !Set.of("present", "past").contains(fact.status()) || fact.name().isEmpty()
+                || !normalize(fact.evidence()).contains(normalize(fact.name())) || !doseChange.find()) {
+            return fact;
+        }
+        return new ClinicalFact(fact.type(), fact.name(), doseChange.group(1), fact.frequency(), fact.date(), "present", fact.evidence());
     }
 
     private JsonNode schema() {

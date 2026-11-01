@@ -158,7 +158,7 @@ If the code systems are loaded after documents were uploaded, click **Extract fa
 
 The UI is a single chat screen.
 
-1. **Upload**: click 📎 and pick a PDF/JPG/PNG that contains a labelled identifier such as `MRN: 12345` or `Patient ID: DEMO-1001`. A file covering several patients is split by MRN, and uploading a file with the same name again replaces the earlier copy. The file is saved in about a second and the patient is selected automatically; clinical facts are then extracted in the background, with progress shown in the chat. You can ask questions while extraction runs.
+1. **Upload**: click 📎 and pick one or more PDF/JPG/PNG files, each of which contains a labelled identifier such as `MRN: 12345` or `Patient ID: DEMO-1001`. A file covering several patients is split by MRN, and uploading a file with the same name again replaces the earlier copy. The file is saved in about a second and the patient is selected automatically; clinical facts are then extracted in the background, with progress shown in the chat. You can ask questions while extraction runs.
 2. **Ask**: type a question, or pick a suggestion. Answers show the medical codes assigned to each fact, marked *suggested* when the model chose them. Each answer cites `[file, chunk N]`; expand **SPARQL** and **rows** under an answer to see exactly what was run.
 3. **Switch patient**: type another MRN at the top and click **Open**.
 4. **Extract facts** (top bar): processes chunks that have no facts or no codes yet, such as documents uploaded before fact extraction existed, before the code systems were loaded, or while Ollama was unavailable.

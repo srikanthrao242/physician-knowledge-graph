@@ -49,6 +49,8 @@ public class ClinicalCoder {
             "known", "possible", "bilateral");
     /** Title words of the general code for a condition, preferred when candidates match the fact equally well. */
     private static final Set<String> GENERAL_WORDS = Set.of("essential", "primary", "unspecified", "nos");
+    /** How many characters may separate a fact's evidence from a code written after it, e.g. "Hypertension, not at goal (ICD-10: I10)". */
+    private static final int MAX_GAP_BEFORE_WRITTEN_CODE = 20;
     /** A code written in the document counts only right after its label, e.g. "ICD-10: E11.9" or "LOINC 4548-4". */
     private static final Map<CodeSystem, Pattern> WRITTEN_CODES = Map.of(
             CodeSystem.ICD10CM, Pattern.compile("(?i)\\bICD[- ]?10(?:[- ]?CM)?(?:\\s+code)?\\s*[:#]?\\s*([A-TV-Z]\\d[0-9A-Z](?:\\.[0-9A-Z]{1,4})?)\\b"),
@@ -197,11 +199,19 @@ public class ClinicalCoder {
         return codings;
     }
 
-    /** A code written next to the fact (in the sentence holding its evidence) that exists in the code system. */
+    /**
+     * A code written next to the fact, inside its evidence or right after it, that exists in the code system. The
+     * whole sentence is not enough: table text has no sentence breaks, so one row's code would go to every other row.
+     */
     Optional<Candidate> writtenCode(String chunkText, FactToCode fact, LoadedSystem system) {
         String sentence = sentenceAround(chunkText, fact.evidence());
+        int evidenceStart = sentence.toLowerCase(Locale.ROOT).indexOf(fact.evidence().toLowerCase(Locale.ROOT));
+        int latestStart = evidenceStart + fact.evidence().length() + MAX_GAP_BEFORE_WRITTEN_CODE;
         Matcher matcher = WRITTEN_CODES.get(system.system()).matcher(sentence);
         while (matcher.find()) {
+            if (evidenceStart < 0 || matcher.start() < evidenceStart || matcher.start() > latestStart) {
+                continue;
+            }
             String code = matcher.group(1).toUpperCase(Locale.ROOT);
             Optional<Candidate> found = lookup(system, code);
             if (found.isPresent()) {

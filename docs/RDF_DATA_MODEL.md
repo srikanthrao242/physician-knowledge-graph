@@ -41,6 +41,7 @@ kg:patient/DEMO-1001
 | Document | `rdf:type` | `kg:Document` |
 | | `kg:belongsToPatient` | Patient |
 | | `kg:fileName` | string, e.g. `"visit-note.pdf"` |
+| | `kg:documentDate` | `xsd:date`, optional; read from a labelled header such as `Visit date:` or `Collected:`, otherwise the signature date. Numeric dates such as `03/04/2026` are ignored because their day and month order is ambiguous. `extract-facts` adds it to older documents. |
 | Chunk | `rdf:type` | `kg:TextChunk` |
 | | `kg:belongsToPatient` | Patient |
 | | `kg:partOf` | Document |

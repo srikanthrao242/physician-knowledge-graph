@@ -33,6 +33,31 @@ class ClinicalFactExtractorTest {
     }
 
     @Test
+    void aDoseChangeKeepsTheDrugCurrentAtTheNewDose() {
+        assertThat(ClinicalFactExtractor.withNewDose(medication("Lisinopril", "", "past", "Reduce lisinopril from 40 mg to 20 mg once daily because of hyperkalemia")))
+                .satisfies(fact -> {
+                    assertThat(fact.value()).isEqualTo("20 mg");
+                    assertThat(fact.status()).isEqualTo("present");
+                });
+        assertThat(ClinicalFactExtractor.withNewDose(medication("Atorvastatin", "40 mg", "present", "Increase atorvastatin from 40 mg to 80 mg once daily")).value())
+                .isEqualTo("80 mg");
+    }
+
+    @Test
+    void otherMedicationFactsAreLeftAlone() {
+        for (ClinicalFactExtractor.ClinicalFact fact : java.util.List.of(
+                medication("Gabapentin", "100 mg", "past", "Gabapentin discontinued because of dizziness"),
+                medication("Lisinopril", "", "uncertain", "Consider reducing lisinopril from 40 mg to 20 mg"),
+                medication("Furosemide", "", "past", "Reduce lisinopril from 40 mg to 20 mg"))) {
+            assertThat(ClinicalFactExtractor.withNewDose(fact)).isEqualTo(fact);
+        }
+    }
+
+    private static ClinicalFactExtractor.ClinicalFact medication(String name, String value, String status, String evidence) {
+        return new ClinicalFactExtractor.ClinicalFact("Medication", name, value, "", "", status, evidence);
+    }
+
+    @Test
     void rejectsFactsWhoseEvidenceDoesNotStateThem() {
         // Real outputs from a 1B model on the sample PDF: verbatim quotes that do not support the fact.
         assertThat(ClinicalFactExtractor.evidenceMentions(fact("Medication", "Synthetic Sample", "", "NOT A REAL PATIENT RECORD"))).isFalse();
