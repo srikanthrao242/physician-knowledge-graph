@@ -1,8 +1,11 @@
 package com.physiciankg.patientkg;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -73,10 +76,45 @@ public class PatientChatController {
             }
         }
 
+        result = inTimeOrder(result, allegroGraphClient.documentDates(patientId));
         String answer = result.rows().isEmpty()
                 ? "I found nothing in this patient's documents for that question. Searched for: " + plan.explanation()
                 : ollamaClient.writeAnswer(question, history, result);
         return response(answer, sparql, plan.explanation(), result);
+    }
+
+    /**
+     * Adds each row's document date and sorts rows about the same thing oldest first, whatever query the model wrote,
+     * so the answer can tell which of several documents is the newest. Undated documents sort first. Results without
+     * a file name, such as counts, are returned unchanged.
+     */
+    static AllegroGraphClient.QueryResult inTimeOrder(AllegroGraphClient.QueryResult result, Map<String, String> documentDates) {
+        if (result.rows().stream().noneMatch(row -> row.containsKey("fileName"))) {
+            return result;
+        }
+        List<Map<String, String>> rows = new ArrayList<>();
+        for (Map<String, String> row : result.rows()) {
+            Map<String, String> dated = new LinkedHashMap<>(row);
+            String date = documentDates.get(row.get("fileName"));
+            if (date != null) {
+                dated.put("documentDate", date);
+            }
+            rows.add(dated);
+        }
+        rows.sort(Comparator.comparing((Map<String, String> row) -> row.getOrDefault("name", "").toLowerCase(Locale.ROOT))
+                .thenComparing(row -> row.getOrDefault("documentDate", ""))
+                .thenComparing(row -> row.getOrDefault("fileName", ""))
+                .thenComparingInt(PatientChatController::chunkNumber));
+        List<String> variables = new ArrayList<>(result.variables());
+        if (!variables.contains("documentDate")) {
+            variables.add("documentDate");
+        }
+        return new AllegroGraphClient.QueryResult(variables, rows);
+    }
+
+    private static int chunkNumber(Map<String, String> row) {
+        String number = row.getOrDefault("chunkNumber", "");
+        return number.matches("\\d{1,9}") ? Integer.parseInt(number) : 0;
     }
 
     private Map<String, Object> response(String answer, String sparql, String explanation, AllegroGraphClient.QueryResult result) {

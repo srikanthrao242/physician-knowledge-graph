@@ -21,12 +21,54 @@ async function readResponse(response) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
+// sessionStorage survives a page reload but is cleared when the tab closes, so patient text does not stay in the browser.
+const SESSION_KEY = 'patient-kg-session';
+
+/** The saved conversation. A running job can be followed again; any other request in progress ended with the old page. */
+function restoreSession() {
+  let saved = {};
+  try {
+    saved = JSON.parse(sessionStorage.getItem(SESSION_KEY)) || {};
+  } catch {
+    // A damaged session starts empty.
+  }
+  const messages = (saved.messages || []).map((message) => (message.status === 'loading' && !message.jobId
+    ? { ...message, status: 'error', text: `${message.text} The page was reloaded before this finished, so check the result and try again if needed.` }
+    : message));
+  return { patientId: saved.patientId || '', messages };
+}
+
 export default function App() {
-  const [patientId, setPatientId] = useState('');
-  const [messages, setMessages] = useState([]);
+  const [restored] = useState(restoreSession);
+  const [patientId, setPatientId] = useState(restored.patientId);
+  const [messages, setMessages] = useState(restored.messages);
   const [thinking, setThinking] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const nextId = useRef(1);
+  const nextId = useRef(Math.max(0, ...restored.messages.map((message) => message.id)) + 1);
+  const resumedJobs = useRef(false);
+
+  useEffect(() => {
+    if (resumedJobs.current) return;
+    resumedJobs.current = true;
+    restored.messages.filter((message) => message.status === 'loading')
+      .forEach((message) => followJob(message.jobId, message.id, message.label));
+  }, []);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify({ patientId, messages }));
+    } catch {
+      // Too large to save: the conversation still works, it just will not survive a reload.
+    }
+  }, [patientId, messages]);
+
+  // Selected files that have not been sent yet cannot be recovered after a reload, so the browser asks first.
+  useEffect(() => {
+    if (!uploading) return undefined;
+    const warn = (event) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [uploading]);
 
   function addMessage(message) {
     const id = nextId.current++;
@@ -45,13 +87,14 @@ export default function App() {
 
   /** Polls a fact-extraction job and keeps one notice message up to date with its progress. */
   async function followJob(jobId, noticeId, label) {
+    updateMessage(noticeId, { jobId, label });
     for (;;) {
       await sleep(2000);
       let job;
       try {
         job = await readResponse(await fetch(`/api/jobs/${jobId}`));
       } catch (error) {
-        updateMessage(noticeId, { status: 'error', text: `${label}: lost track of fact extraction. ${readableError(error)}` });
+        updateMessage(noticeId, { status: 'error', text: `${label}: lost track of fact extraction. ${readableError(error)} If the backend was restarted, use "Extract facts" to finish the remaining chunks.` });
         return;
       }
       if (job.status === 'DONE') {
@@ -70,8 +113,19 @@ export default function App() {
     }
   }
 
-  async function uploadDocument(file) {
+  /** Uploads one file at a time, so a file that fails is reported without stopping the others. */
+  async function uploadDocuments(files) {
     setUploading(true);
+    const extractions = [];
+    for (const file of files) {
+      extractions.push(...await uploadDocument(file));
+    }
+    setUploading(false);
+    await Promise.all(extractions);
+  }
+
+  /** Returns the file's running extraction jobs, one per patient. */
+  async function uploadDocument(file) {
     const noticeId = addMessage({ role: 'notice', status: 'loading', text: `Uploading ${file.name}…` });
     const formData = new FormData();
     formData.append('file', file);
@@ -80,14 +134,14 @@ export default function App() {
       if (result.patientId !== patientId) setPatientId(result.patientId);
       const saved = result.patients.map((patient) => `MRN ${patient.patientId} (${plural(patient.chunksStored, 'chunk')})`).join(' and ');
       updateMessage(noticeId, { status: 'success', text: `${result.fileName} saved for ${saved}.` });
-      setUploading(false);
       // A file covering several patients is split per MRN; each part gets its own extraction job.
-      await Promise.all(result.patients.map((patient) => followJob(patient.jobId,
-        addMessage({ role: 'notice', status: 'loading', text: `MRN ${patient.patientId}: extracting clinical facts…` }), `MRN ${patient.patientId}`)));
+      return result.patients.map((patient) => {
+        const label = `${result.fileName}, MRN ${patient.patientId}`;
+        return followJob(patient.jobId, addMessage({ role: 'notice', status: 'loading', text: `${label}: extracting clinical facts…` }), label);
+      });
     } catch (error) {
       updateMessage(noticeId, { status: 'error', text: `${file.name}: ${readableError(error)}` });
-    } finally {
-      setUploading(false);
+      return [];
     }
   }
 
@@ -127,7 +181,7 @@ export default function App() {
   return <div className="app">
     <TopBar patientId={patientId} onPatientChange={changePatient} onExtractFacts={extractMissingFacts} />
     <Thread messages={messages} thinking={thinking} patientId={patientId} onAsk={askQuestion} />
-    <Composer patientId={patientId} thinking={thinking} uploading={uploading} onAsk={askQuestion} onUpload={uploadDocument} />
+    <Composer patientId={patientId} thinking={thinking} uploading={uploading} onAsk={askQuestion} onUpload={uploadDocuments} />
   </div>;
 }
 
@@ -183,9 +237,9 @@ function Composer({ patientId, thinking, uploading, onAsk, onUpload }) {
   }
 
   return <form className="composer" onSubmit={(event) => { event.preventDefault(); send(); }}>
-    <button type="button" className="attach" disabled={uploading} onClick={() => fileInput.current?.click()} title="Upload a PDF or image" aria-label="Upload a PDF or image">📎</button>
-    <input ref={fileInput} type="file" hidden accept="application/pdf,image/png,image/jpeg"
-      onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onUpload(file); }} />
+    <button type="button" className="attach" disabled={uploading} onClick={() => fileInput.current?.click()} title="Upload PDFs or images" aria-label="Upload PDFs or images">📎</button>
+    <input ref={fileInput} type="file" hidden multiple accept="application/pdf,image/png,image/jpeg"
+      onChange={(event) => { const files = Array.from(event.target.files); event.target.value = ''; if (files.length > 0) onUpload(files); }} />
     <label className="sr-only" htmlFor="chat-input">Ask a question</label>
     <textarea id="chat-input" rows={1} value={draft} disabled={!patientId}
       placeholder={patientId ? 'Ask about medications, diagnoses, vitals, follow-ups…' : 'Upload a document or enter an MRN first'}

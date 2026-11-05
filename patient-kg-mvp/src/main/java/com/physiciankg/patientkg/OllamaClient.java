@@ -10,10 +10,16 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -32,7 +38,8 @@ public class OllamaClient {
             SELECT {select} WHERE { GRAPH <patient-graph> { {where} } } {modifiers} LIMIT n
 
             Data model. This is the only data that exists:
-            - ?document a kg:Document ; kg:fileName ?fileName .
+            - ?document a kg:Document ; kg:fileName ?fileName . Optional: kg:documentDate ?documentDate (visit, study, \
+            or report date).
             - ?chunk a kg:TextChunk ; kg:partOf ?document ; kg:chunkNumber ?chunkNumber ; kg:text ?chunkText .
               ?chunkText is a few sentences of text extracted from a document.
             - Clinical facts extracted from the chunks:
@@ -89,6 +96,13 @@ public class OllamaClient {
              "modifiers": "ORDER BY ?name",
              "explanation": "Medications extracted from the patient's documents."}
 
+            Example question: What diseases does the patient have?
+            {"canQuery": true,
+             "select": "?name ?value ?frequency ?date ?status ?evidence ?codeSystem ?code ?codeDisplay ?codingSource ?fileName ?chunkNumber",
+             "where": "?fact a kg:Condition ; kg:name ?name ; kg:status ?status ; kg:evidenceText ?evidence ; kg:derivedFrom ?chunk . FILTER(?status != \\"negated\\") OPTIONAL { ?fact kg:value ?value } OPTIONAL { ?fact kg:frequency ?frequency } OPTIONAL { ?fact kg:date ?date } OPTIONAL { ?fact kg:hasCoding ?coding . ?coding kg:codeSystem ?codeSystem ; kg:codeValue ?code ; kg:display ?codeDisplay ; kg:codingSource ?codingSource } ?chunk kg:chunkNumber ?chunkNumber ; kg:partOf ?document . ?document kg:fileName ?fileName .",
+             "modifiers": "ORDER BY ?name",
+             "explanation": "Conditions extracted from the patient's documents."}
+
             Example question: What were the blood pressure readings?
             {"canQuery": true,
              "select": "?name ?value ?frequency ?date ?status ?evidence ?codeSystem ?code ?codeDisplay ?codingSource ?fileName ?chunkNumber",
@@ -116,6 +130,13 @@ public class OllamaClient {
              "where": "?document a kg:Document .",
              "modifiers": "",
              "explanation": "Counts the patient's uploaded documents."}
+
+            Example question: Which documents do we have and what are their dates?
+            {"canQuery": true,
+             "select": "?fileName ?documentDate",
+             "where": "?document a kg:Document ; kg:fileName ?fileName . OPTIONAL { ?document kg:documentDate ?documentDate }",
+             "modifiers": "ORDER BY ?documentDate",
+             "explanation": "Lists the patient's uploaded documents with their dates."}
             """;
 
     private static final String ANSWER_SYSTEM_PROMPT = """
@@ -132,10 +153,18 @@ public class OllamaClient {
             - status "present": current. "past": history or stopped, so never describe it as current. "negated": \
             the document says the patient does NOT have it, so report it as absent ("denies chest pain"). \
             "uncertain": only possible or to be ruled out, so never describe it as confirmed.
-            - Rows can carry a medical code (codeSystem, code, codeDisplay). Give the codes after the fact they belong \
-            to, all codes of one fact together, e.g. Hypertension (ICD-10-CM I10; ICD-11 BA00.Z). Mark codes whose \
-            codingSource is "suggested" as suggested. Never write a code that is not in the rows; if the question asks \
-            for a code and the rows have none, say that no code has been assigned.
+            - documentDate is the date of the document a row came from. Rows about the same thing are ordered oldest \
+            document first. For what is current (current medications, doses, diagnoses), the newest document decides: \
+            use its "present" row that has a value, and if its only row says "past", it is no longer current, even if \
+            older rows say "present". Give the date of each result when listing results over time. If a row has no \
+            documentDate, its age is unknown, so say so when it matters.
+            - A row with "latest: yes" is the newest row about that thing. It alone is what is current or most recent: \
+            never describe any other row about the same thing as current or most recent. If it says "past", the thing \
+            is no longer current. List older rows only as earlier values.
+            - Do not write or mention medical codes unless a row has a codes field, because the server adds them next to \
+            the facts afterwards. If a row has a codes field and the question asks for codes, write them after the fact, \
+            exactly as in the field. Never use a code from memory. If the question asks for a code and the rows have no \
+            codes field, say that no code has been assigned.
             - Something that happened to a family member (father, mother, brother) is not the patient's own history.
             - If a row says a value is a placeholder, example, or illustrative, say so.
             - Mention every relevant row, with its value (dose, result, or reaction).
@@ -148,7 +177,9 @@ public class OllamaClient {
             """;
 
     private static final Set<String> CITATION_COLUMNS = Set.of("document", "fileName", "chunkNumber");
-    private static final Pattern ROW_CITATION = Pattern.compile("\\[\\s*(?:rows?\\s*)?(\\d+(?:\\s*,\\s*\\d+)*)\\s*\\]", Pattern.CASE_INSENSITIVE);
+    private static final Set<String> CODE_COLUMNS = Set.of("coding", "codeSystem", "code", "codeDisplay", "codingSource");
+    private static final Pattern ASKS_FOR_CODES = Pattern.compile("(?i)\\b(codes?|icd(?:-?\\s?\\d+)?|loinc|hcpcs|rxnorm)\\b");
+    private static final Pattern ROW_CITATION = Pattern.compile("\\[\\s*(?:rows?\\s*)?(\\d{1,6}(?:\\s*-\\s*\\d{1,6})?(?:\\s*,\\s*\\d{1,6}(?:\\s*-\\s*\\d{1,6})?)*)\\s*\\]", Pattern.CASE_INSENSITIVE);
     private static final Pattern MODEL_WRITTEN_SOURCE = Pattern.compile("\\s*\\[[^\\]\\[]*chunk[^\\]\\[]*\\]", Pattern.CASE_INSENSITIVE);
     private static final Pattern DUPLICATE_CITATION = Pattern.compile("(\\[[^\\]\\[]+\\])(?:\\s*\\1)+");
 
@@ -176,26 +207,162 @@ public class OllamaClient {
         }
     }
 
+    /**
+     * The model gets one row per fact, because a separate row per code used up the room for other facts, and sees
+     * codes only when the question asks for them: otherwise codes made its sentences worse or ended up on neighbouring
+     * facts. The server then writes each fact's codes after its name, and lists any it could not place after the answer.
+     */
     public String writeAnswer(String question, List<ChatTurn> history, AllegroGraphClient.QueryResult result) {
+        Map<Map<String, String>, List<Map<String, String>>> rowsByFact = new LinkedHashMap<>();
+        for (Map<String, String> row : result.rows()) {
+            Map<String, String> fact = new LinkedHashMap<>(row);
+            fact.keySet().removeAll(CODE_COLUMNS);
+            rowsByFact.computeIfAbsent(fact, key -> new ArrayList<>()).add(row);
+        }
+        List<Map<String, String>> facts = new ArrayList<>(rowsByFact.keySet());
+
+        boolean asksForCodes = ASKS_FOR_CODES.matcher(question).find();
+        Set<Map<String, String>> latestFacts = latestFacts(facts);
         StringBuilder rows = new StringBuilder();
         int included = 0;
-        for (var row : result.rows()) {
+        for (Map<String, String> fact : facts) {
             // File name and chunk number are left out: the model cites row numbers and the server fills in sources.
-            String text = row.entrySet().stream()
+            String codes = !asksForCodes ? "" : rowsByFact.get(fact).stream().filter(row -> row.containsKey("code")).map(OllamaClient::codeLabel)
+                    .distinct().collect(Collectors.joining("; "));
+            String text = fact.entrySet().stream()
                     .filter(entry -> !entry.getValue().isBlank() && !CITATION_COLUMNS.contains(entry.getKey()))
                     .map(entry -> entry.getKey() + ": " + entry.getValue())
-                    .collect(Collectors.joining("\n"));
+                    .collect(Collectors.joining("\n")) + (codes.isEmpty() ? "" : "\ncodes: " + codes)
+                    + (latestFacts.contains(fact) ? "\nlatest: yes" : "");
             if (included > 0 && rows.length() + text.length() > MAX_ROW_CHARACTERS) {
                 break;
             }
             rows.append(included == 0 ? "" : "\n\n").append("Row ").append(included + 1).append(":\n").append(text);
             included++;
         }
-        String shown = included == result.rows().size()
+        String shown = included == facts.size()
                 ? "Result rows (" + included + "):\n"
-                : "Result rows (first " + included + " of " + result.rows().size() + "; the rest did not fit):\n";
+                : "Result rows (first " + included + " of " + facts.size() + "; the rest did not fit):\n";
         String prompt = formatHistory(history) + "Current question:\n" + question + "\n\n" + shown + rows;
-        return resolveCitations(chat(ANSWER_SYSTEM_PROMPT, prompt, null).trim(), result.rows().subList(0, included));
+        String reply = chat(ANSWER_SYSTEM_PROMPT, prompt, null).trim();
+
+        List<Map<String, String>> shownFacts = facts.subList(0, included);
+        List<Map<String, String>> codeRows = factsUsed(reply, shownFacts).stream()
+                .flatMap(fact -> rowsByFact.get(fact).stream())
+                .filter(row -> row.containsKey("code"))
+                .toList();
+        String withCodes = insertCodes(reply, codeRows);
+        List<Map<String, String>> codesNotWritten = codeRows.stream().filter(row -> !withCodes.contains(row.get("code"))).toList();
+        return resolveCitations(withCodes, shownFacts) + codeSection(codesNotWritten);
+    }
+
+    /**
+     * Writes each fact's codes after the first mention of its name, longest names first, so "type 2 diabetes mellitus"
+     * is preferred to "type 2 diabetes" and facts with the same codes get them once. Codes already written are skipped.
+     */
+    static String insertCodes(String answer, List<Map<String, String>> codeRows) {
+        Map<String, Set<String>> codesByName = codesByName(codeRows);
+        List<String> names = new ArrayList<>(codesByName.keySet());
+        names.sort(Comparator.comparingInt(String::length).reversed());
+        String text = answer;
+        for (String name : names) {
+            String written = text;
+            List<String> missing = codesByName.get(name).stream().filter(label -> !written.contains(label.split(" \\(")[0])).toList();
+            Matcher mention = Pattern.compile("(?i)(?<![\\w-])" + Pattern.quote(name) + "(?![\\w-])").matcher(text);
+            if (!missing.isEmpty() && mention.find()) {
+                text = text.substring(0, mention.end()) + " (" + String.join("; ", missing) + ")" + text.substring(mention.end());
+            }
+        }
+        return text;
+    }
+
+    /**
+     * The newest row of each fact name that has several rows, so the model does not have to work out what is current.
+     * Rows arrive oldest first ({@link PatientChatController#inTimeOrder}). Within one chunk, "present" beats "past":
+     * "start atorvastatin 80 mg, replacing 40 mg" gives both rows, and the drug continues.
+     */
+    static Set<Map<String, String>> latestFacts(List<Map<String, String>> facts) {
+        Map<String, Map<String, String>> latestByName = new LinkedHashMap<>();
+        Map<String, Integer> rowsByName = new LinkedHashMap<>();
+        for (Map<String, String> fact : facts) {
+            if (fact.containsKey("name") && fact.containsKey("fileName")) {
+                String name = fact.get("name").toLowerCase(Locale.ROOT);
+                rowsByName.merge(name, 1, Integer::sum);
+                Map<String, String> latest = latestByName.get(name);
+                boolean sameChunk = latest != null && Objects.equals(latest.get("fileName"), fact.get("fileName"))
+                        && Objects.equals(latest.get("chunkNumber"), fact.get("chunkNumber"));
+                if (!sameChunk || !"present".equals(latest.get("status")) || "present".equals(fact.get("status"))) {
+                    latestByName.put(name, fact);
+                }
+            }
+        }
+        Set<Map<String, String>> latest = new LinkedHashSet<>();
+        latestByName.forEach((name, fact) -> {
+            if (rowsByName.get(name) > 1) {
+                latest.add(fact);
+            }
+        });
+        return latest;
+    }
+
+    /** The facts the answer cites or mentions by name; models do not always cite, and listing every fact would add unrelated codes. */
+    private static List<Map<String, String>> factsUsed(String answer, List<Map<String, String>> rows) {
+        Set<Map<String, String>> cited = new LinkedHashSet<>();
+        String lowerCaseAnswer = answer.toLowerCase(Locale.ROOT);
+        for (Map<String, String> row : rows) {
+            if (row.containsKey("name") && lowerCaseAnswer.contains(row.get("name").toLowerCase(Locale.ROOT))) {
+                cited.add(row);
+            }
+        }
+        Matcher matcher = ROW_CITATION.matcher(answer);
+        while (matcher.find()) {
+            rowIndexes(matcher.group(1), rows.size()).forEach(index -> cited.add(rows.get(index)));
+        }
+        return new ArrayList<>(cited);
+    }
+
+    /** The existing row indexes in a citation such as "2", "1, 3", or "1-4"; numbers that point nowhere are left out. */
+    private static List<Integer> rowIndexes(String citation, int rowCount) {
+        List<Integer> indexes = new ArrayList<>();
+        for (String part : citation.split("\\s*,\\s*")) {
+            String[] range = part.split("\\s*-\\s*");
+            int first = Integer.parseInt(range[0]);
+            int last = Integer.parseInt(range[range.length - 1]);
+            for (int number = Math.max(first, 1); number <= Math.min(last, rowCount); number++) {
+                indexes.add(number - 1);
+            }
+        }
+        return indexes;
+    }
+
+    /** The codes on these rows, one line per fact name; names with the same codes share a line. */
+    static String codeSection(List<Map<String, String>> rows) {
+        if (rows.isEmpty()) {
+            return "";
+        }
+        Map<Set<String>, List<String>> namesByCodes = new LinkedHashMap<>();
+        codesByName(rows).forEach((name, codes) -> namesByCodes.computeIfAbsent(codes, key -> new ArrayList<>()).add(name));
+        StringBuilder section = new StringBuilder("\n\n**Medical codes** (unverified):");
+        namesByCodes.forEach((codes, names) -> section.append("\n- ").append(String.join(", ", names)).append(": ").append(String.join("; ", codes)));
+        return section.toString();
+    }
+
+    private static Map<String, Set<String>> codesByName(List<Map<String, String>> rows) {
+        Map<String, Set<String>> codesByName = new LinkedHashMap<>();
+        for (Map<String, String> row : rows) {
+            codesByName.computeIfAbsent(row.getOrDefault("name", row.getOrDefault("codeDisplay", "Code")), name -> new TreeSet<>())
+                    .add(codeLabel(row));
+        }
+        return codesByName;
+    }
+
+    private static String codeLabel(Map<String, String> row) {
+        String source = switch (row.getOrDefault("codingSource", "")) {
+            case "suggested" -> " (suggested)";
+            case "document" -> " (from the document)";
+            default -> "";
+        };
+        return (row.getOrDefault("codeSystem", "") + " " + row.get("code")).trim() + source;
     }
 
     /**
@@ -208,16 +375,15 @@ public class OllamaClient {
         Matcher matcher = ROW_CITATION.matcher(withoutModelSources);
         StringBuilder resolved = new StringBuilder();
         while (matcher.find()) {
-            Set<String> sources = new LinkedHashSet<>();
-            for (String number : matcher.group(1).split("\\s*,\\s*")) {
-                int index = Integer.parseInt(number) - 1;
-                if (index >= 0 && index < rows.size()) {
-                    Map<String, String> row = rows.get(index);
-                    if (row.containsKey("fileName") && row.containsKey("chunkNumber")) {
-                        sources.add(row.get("fileName") + ", chunk " + row.get("chunkNumber"));
-                    }
+            Map<String, Set<String>> chunksByFile = new LinkedHashMap<>();
+            for (int index : rowIndexes(matcher.group(1), rows.size())) {
+                Map<String, String> row = rows.get(index);
+                if (row.containsKey("fileName") && row.containsKey("chunkNumber")) {
+                    chunksByFile.computeIfAbsent(row.get("fileName"), file -> new LinkedHashSet<>()).add(row.get("chunkNumber"));
                 }
             }
+            List<String> sources = new ArrayList<>();
+            chunksByFile.forEach((file, chunks) -> sources.add(file + (chunks.size() == 1 ? ", chunk " : ", chunks ") + String.join(", ", chunks)));
             String citation = sources.isEmpty() ? "" : "[" + String.join("; ", sources) + "]";
             matcher.appendReplacement(resolved, Matcher.quoteReplacement(citation));
         }

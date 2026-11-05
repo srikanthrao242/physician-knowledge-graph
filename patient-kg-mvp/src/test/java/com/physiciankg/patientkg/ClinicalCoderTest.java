@@ -75,6 +75,27 @@ class ClinicalCoderTest {
     }
 
     @Test
+    void aWrittenCodeBelongsOnlyToTheFactNextToIt() {
+        ClinicalCoder.LoadedSystem loinc = new ClinicalCoder.LoadedSystem(CodeSystem.LOINC, "2.81", "https://example.org/graph/terminology/loinc/2.81");
+        when(allegroGraphClient.select(anyString())).thenReturn(rows(Map.of("display", "A LOINC test")));
+        String tableText = "Results Test Result Flag Reference LOINC Potassium 5.7 mmol/L HIGH 3.5-5.1 2823-3 "
+                + "Sodium 138 mmol/L 135-145 2951-2 Fasting glucose 142 mg/dL HIGH 70-99 1558-6 NT-proBNP 412 pg/mL HIGH < 125 33762-6 "
+                + "Results in text form Potassium 5.7 mmol/L (LOINC 2823-3), high. Creatinine 1.6 mg/dL (LOINC 2160-0), high.";
+
+        assertThat(coder.writtenCode(tableText, observation("Sodium 138 mmol/L 135-145 2951-2"), loinc)).isEmpty();
+        assertThat(coder.writtenCode(tableText, observation("Fasting glucose 142 mg/dL"), loinc)).isEmpty();
+        assertThat(coder.writtenCode(tableText, observation("NT-proBNP 412 pg/mL HIGH < 125 33762-6"), loinc)).isEmpty();
+        assertThat(coder.writtenCode(tableText, observation("Creatinine 1.6 mg/dL"), loinc))
+                .hasValueSatisfying(candidate -> assertThat(candidate.code()).isEqualTo("2160-0"));
+        assertThat(coder.writtenCode("Hypertension, not at goal (LOINC 2823-3).", observation("Hypertension"), loinc))
+                .hasValueSatisfying(candidate -> assertThat(candidate.code()).isEqualTo("2823-3"));
+    }
+
+    private static ClinicalCoder.FactToCode observation(String evidence) {
+        return new ClinicalCoder.FactToCode("f1", "Observation", evidence, "", "present", evidence);
+    }
+
+    @Test
     void keepsOnlyCandidateCodesAndCachesDecisions() {
         when(ollamaClient.chat(anyString(), anyString(), any())).thenReturn("""
                 {"codings": [
